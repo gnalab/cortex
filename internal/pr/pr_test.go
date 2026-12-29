@@ -1,5 +1,5 @@
 // Test of cortex merge: a branch or a pull request from GitHub into dev of a local bare repo, after the check.
-package merge_test
+package pr_test
 
 import (
 	"bufio"
@@ -12,8 +12,8 @@ import (
 
 	"cortex/internal/forgetest"
 	"cortex/internal/gittest"
-	"cortex/internal/merge"
 	"cortex/internal/output"
+	"cortex/internal/pr"
 	"cortex/internal/settings"
 )
 
@@ -336,7 +336,7 @@ func TestMerge(t *testing.T) {
 
 			var out bytes.Buffer
 			p := &output.Printer{Asks: true, Out: &out, Err: &out, In: bufio.NewReader(strings.NewReader(c.answer))}
-			code := merge.Run(p, c.arguments)
+			code := pr.Run(p, c.arguments)
 			text := out.String()
 			gittest.Contains(t, text, c.output...)
 			for _, part := range c.absent {

@@ -1,5 +1,5 @@
-// Package merge is cortex merge: a finished branch, or a pull request from GitHub, into dev once the check passes.
-package merge
+// Package pr is cortex merge: a finished branch, or a pull request from GitHub, into dev once the check passes.
+package pr
 
 import (
 	"errors"

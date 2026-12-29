@@ -8,8 +8,8 @@ import (
 
 	"cortex/internal/check"
 	"cortex/internal/hooks"
-	"cortex/internal/merge"
 	"cortex/internal/output"
+	"cortex/internal/pr"
 	"cortex/internal/review"
 	"cortex/internal/save"
 	"cortex/internal/settings"
@@ -47,8 +47,8 @@ func run(arguments []string) int {
 			return check.Run(p, arguments[1:])
 		case save.Name:
 			return save.Run(p, arguments[1:])
-		case merge.Name:
-			return merge.Run(p, arguments[1:])
+		case pr.Name:
+			return pr.Run(p, arguments[1:])
 		case review.Name:
 			return review.Run(p, arguments[1:])
 		case "hook":
