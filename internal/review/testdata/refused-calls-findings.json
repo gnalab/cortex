@@ -1,0 +1,17 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 9064,
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_02",
+      "tool_input": {
+        "command": "git diff --output=/tmp/out a..b",
+        "description": "Show the change"
+      }
+    }
+  ],
+  "result": "[\n  {\n    \"file\": \"stats.py\",\n    \"line\": 5,\n    \"summary\": \"largest() returns 0 instead of the real maximum when every value is negative. The loop starts with best = 0, so a negative value never beats it. The old max(values) returned the correct result. Fix: start from values[0] (best = values[0], then loop over the rest), or just return max(values) after the empty check.\",\n    \"failure_scenario\": \"largest([-5, -2, -9]) returns 0, but the maximum is -2. Any caller that passes all-negative data, such as temperature readings below zero, gets a value that is not in the input.\",\n    \"severity\": \"important\"\n  },\n  {\n    \"file\": \"stats.py\",\n    \"line\": 3,\n    \"summary\": \"The `if not values` check uses truthiness, so it also treats other falsy inputs as empty. Examples are an empty numpy array, which raises on truth-testing, or a generator, which is always truthy and so is never caught here. The old max(values) raised ValueError on empty input, and callers may rely on that. Fix: check `len(values) == 0` if only sequences are meant, and confirm that no caller depends on the ValueError.\",\n    \"failure_scenario\": \"largest([]) now returns None instead of raising ValueError. A caller that does `largest(xs) + 1` now fails later with a TypeError far from the cause. largest(np.array([1, 2])) raises 'truth value of an array is ambiguous'.\",\n    \"severity\": \"nit\"\n  }\n]"
+}

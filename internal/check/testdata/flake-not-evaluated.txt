@@ -1,0 +1,6 @@
+error: syntax error, unexpected '=', expecting ';'
+       at /home/user/weather/flake.nix:21:14:
+           20|       kind = "project"
+           21|       public = true;
+             |              ^
+           22|

@@ -1,0 +1,8 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 9064,
+  "permission_denials": [],
+  "result": "[\n  {\n    \"file\": \"stats.py\",\n    \"line\": 3,\n    \"summary\": \"largest([]) now returns None where it used to raise ValueError. Fix: name it in the changelog.\",\n    \"failure_scenario\": \"largest([]) + 1 raises TypeError.\",\n    \"severity\": \"nit\"\n  },\n  {\n    \"file\": \"report.py\",\n    \"line\": 12,\n    \"summary\": \"The report divides by the count of days, which is 0 for an empty forecast. Fix: return early for no days.\",\n    \"failure_scenario\": \"report([]) raises ZeroDivisionError.\",\n    \"severity\": \"pre_existing\"\n  },\n  {\n    \"file\": \"vendor/lib/x.py\",\n    \"line\": 9,\n    \"summary\": \"A vendored library compares with is.\",\n    \"failure_scenario\": \"x(1000) is False.\",\n    \"severity\": \"important\"\n  }\n]"
+}
