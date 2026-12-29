@@ -1,415 +1,729 @@
-// Test of cortex merge: a branch or a pull request from GitHub into dev of a local bare repo, after the check.
+// Test of cortex pr with a branch: from a local repo to the stand-in for the Forgejo, as the owner over SSH and in a
+// session over HTTPS.
 package pr_test
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"cortex/internal/forgetest"
 	"cortex/internal/gittest"
-	"cortex/internal/output"
+	"cortex/internal/hooks"
 	"cortex/internal/pr"
 	"cortex/internal/settings"
 )
 
 const (
+	branch   = "feat/forecast-view"
 	forecast = "one\ntwo\nthree\n"
-	// marker in a check is replaced by the path of a file that tells whether the check ran.
-	marker = "MARKER"
+	// checkRuns is a repo.check that tells whether it ran.
+	checkRuns = `check = 'touch "$RAN"'`
+	usage     = "usage: cortex pr [<branch> | <pull request number>] [<options>]\n"
 )
 
-func TestMerge(t *testing.T) {
-	cases := []struct {
-		name string
-		// check is repo.check, status memory.status_command.
-		check, status string
-		// work makes the branch forecast-view, or the pull request #5 on GitHub, and moves dev on if the case needs it.
-		work      func(weather *gittest.Repo, github *forgetest.GitHub)
-		arguments []string
-		answer    string
-		output    []string
-		// absent are parts the output must not hold.
-		absent []string
-		code   int
-		// dev is what origin's dev holds afterwards, where it changed; unchanged says that nothing changed at all.
-		dev       map[string]string
-		unchanged bool
-		// checked tells whether the check ran.
-		checked bool
-		// pull says that dev's new commit merges the pull request's last commit, as it is.
-		pull bool
-		// local takes the remote away before the run, so dev is the local branch; dev is then the files checked out.
-		local bool
-	}{
-		{
-			name:      "a branch on top of dev, after the question",
-			check:     "touch " + marker,
-			status:    `printf 'review of %s %s: clean\n'`,
-			work:      branch(false),
-			arguments: []string{"forecast-view"},
-			answer:    "y\n",
-			output: []string{"weather  forecast-view -> dev, 1 commit\n\nok      status   review of weather forecast-view: clean\n",
-				" feat: a louder forecast\n  1 file changed, 1 insertion, 1 deletion\n\nMerge into dev? [y/N] ",
-				"ok      merge    dev is now at ", "ok      delete   forecast-view\n"},
-			dev:     map[string]string{"forecast.txt": "one\nTWO\nthree\n", "README.md": "weather\n"},
-			checked: true,
-		},
-		{
-			name:      "a branch behind dev is rebased, with --yes, and a status that isn't clean",
-			status:    `f() { echo "$2: the review has 2 findings"; return 1; }; f`,
-			work:      branch(true),
-			arguments: []string{"forecast-view", "--yes"},
-			output: []string{"warning: memory.status_command exited with 1\n  forecast-view: the review has 2 findings\n",
-				"ok      rebase   onto origin/dev\n", "ok      merge    dev is now at "},
-			absent: []string{"? [y/N]"},
-			dev:    map[string]string{"forecast.txt": "one\nTWO\nthree\n", "README.md": "weather, by the hour\n"},
-		},
-		{
-			name: "a conflict",
-			work: func(weather *gittest.Repo, _ *forgetest.GitHub) {
-				branch(false)(weather, nil)
-				weather.OnDev("feat: more on dev", map[string]string{"forecast.txt": "one\n2\nthree\n"})
-			},
-			arguments: []string{"forecast-view", "--yes"},
-			output: []string{"error: forecast-view conflicts with dev in forecast.txt\n" +
-				"hint:  git rebase origin/dev\n"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name:      "two branches are a wrong call",
-			work:      branch(false),
-			arguments: []string{"forecast-view", "dev"},
-			output: []string{"error: merge takes a branch or the number of a pull request, --yes and --dry-run\n" +
-				"usage: cortex merge [<branch> | <pull request number>] [--yes] [--dry-run]\n"},
-			code:      2,
-			unchanged: true,
-		},
-		{
-			name:      "a failing check",
-			check:     "touch " + marker + "; echo 'forecast.txt: TWO is shouted'; exit 1",
-			work:      branch(false),
-			arguments: []string{"forecast-view", "--yes"},
-			output:    []string{"failed  checks   touch ", " exited with 1\n\n  forecast.txt: TWO is shouted\n"},
-			code:      1,
-			unchanged: true,
-			checked:   true,
-		},
-		{
-			name:  "a branch that removes the flake dev has fails, since nothing would be checked",
-			check: settings.DefaultCheck,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				withFlake(weather, github)
-				weather.Git("branch", "forecast-view", weather.CommitOn("main", "chore: no flake",
-					map[string]string{settings.FlakeFile: gittest.Removed}))
-			},
-			arguments: []string{"forecast-view", "--yes"},
-			output:    []string{"failed  checks   flake.nix removed\n\n  the checks need it\n"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name: "a branch that widens what a session gets shows it before the question; another cortex.toml doesn't count",
-			work: func(weather *gittest.Repo, _ *forgetest.GitHub) {
-				weather.Git("branch", "forecast-view", weather.CommitOn("main", "chore: more for the session",
-					map[string]string{".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\nextra_packages = [\"nmap\"]\n",
-						"testdata/" + settings.FileName: "[container\nnot toml\n"}))
-			},
-			arguments: []string{"forecast-view"},
-			answer:    "y\n",
-			output: []string{"warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n" +
-				"  extra_packages: nothing -> nmap\n\nMerge into dev? [y/N] "},
-			dev: map[string]string{".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\nextra_packages = [\"nmap\"]\n",
-				"testdata/" + settings.FileName: "[container\nnot toml\n"},
-		},
-		{
-			name:      "no changes nothing",
-			work:      branch(true),
-			arguments: []string{"forecast-view"},
-			answer:    "n\n",
-			output:    []string{"Merge into dev? [y/N] Aborted.\n"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name:      "--dry-run changes nothing",
-			work:      branch(true),
-			arguments: []string{"--dry-run", "forecast-view"},
-			output:    []string{" feat: a louder forecast\n  1 file changed, 1 insertion, 1 deletion\n\n  git push origin ", ":refs/heads/dev\n  git branch -D forecast-view\n"},
-			absent:    []string{"? [y/N]"},
-			unchanged: true,
-		},
-		{
-			name:  "a pull request based on main merges into dev, which moved on, after a question also with --yes",
-			check: "grep -qx four forecast.txt && touch " + marker,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				// the check runs on the files the change shows, without a filter of the owner's that the pull request names
-				weather.Git("config", "--global", "filter.hide.smudge", "sed s/four/hidden/")
-				openPull(weather, github, map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n",
-					".gitattributes": "forecast.txt filter=hide\n"})
-				weather.OnDev("feat: more on dev", map[string]string{"README.md": "weather, by the hour\n"})
-			},
-			arguments: []string{"5", "--yes"},
-			answer:    "y\n",
-			output: []string{
-				// the number is a link, which a log shows with its address
-				"weather  #5, http://127.0.0.1:", "/owner/weather/pull/5 by @contributor -> dev, 1 commit\n  Four lines\n\n  ",
-				" feat: four lines\n    Author: Contributor <contributor@example.org>\n  2 files changed, 2 insertions\n",
-				"\nforecast.txt  +1 -0\n@@ -1,3 +1,4 @@\n one\n two\n three\n+four\n\nRun checks and merge #5 into dev? [y/N] ",
-				"ok      merge    dev is now at ",
-			},
-			dev:     map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n", "README.md": "weather, by the hour\n"},
-			checked: true,
-			pull:    true,
-		},
-		{
-			name:  "a pull request into dev checked out here, without a remote, writes its files without the owner's filter",
-			local: true,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				weather.Git("config", "--global", "filter.hide.smudge", "sed s/four/hidden/")
-				openPull(weather, github, map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n",
-					".gitattributes": "forecast.txt filter=hide\n"})
-				weather.Git("switch", "--quiet", "--no-track", "-c", "dev", "origin/dev")
-			},
-			arguments: []string{"5"},
-			answer:    "y\n",
-			output:    []string{"Run checks and merge #5 into dev? [y/N] ", "ok      merge    dev is now at "},
-			dev:       map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n"},
-			pull:      true,
-		},
-		{
-			name:  "a pull request that changes the lines dev changed",
-			check: "touch " + marker,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				openPull(weather, github, map[string]string{"forecast.txt": "one\nzwei\nthree\n"})
-				weather.OnDev("feat: more on dev", map[string]string{"forecast.txt": "one\n2\nthree\n"})
-			},
-			arguments: []string{"5"},
-			output:    []string{"error: #5 conflicts with dev in forecast.txt\n"},
-			absent:    []string{"hint:"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name:  "a pull request that removes the flake dev has fails, since nothing would be checked",
-			check: settings.DefaultCheck,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				withFlake(weather, github)
-				openPull(weather, github, map[string]string{settings.FlakeFile: gittest.Removed,
-					"forecast.txt": "one\ntwo\nthree\nfour\n"})
-			},
-			arguments: []string{"5"},
-			answer:    "y\n",
-			output:    []string{"Run checks and merge #5 into dev? [y/N] ", "failed  checks   flake.nix removed\n"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name:  "no to a pull request, with --yes, runs nothing of it",
-			check: "touch " + marker,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				openPull(weather, github, map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n"})
-			},
-			arguments: []string{"5", "--yes"},
-			answer:    "n\n",
-			output:    []string{"Run checks and merge #5 into dev? [y/N] Aborted.\n"},
-			code:      1,
-			unchanged: true,
-		},
-		{
-			name:  "--dry-run with a pull request runs nothing of it",
-			check: "touch " + marker,
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				openPull(weather, github, map[string]string{"forecast.txt": "one\ntwo\nthree\nfour\n"})
-			},
-			arguments: []string{"5", "--dry-run"},
-			output:    []string{"+four\n", "\n  git push origin '<merge>:refs/heads/dev'\n"},
-			unchanged: true,
-		},
-		{
-			name: "a stranger's pull request hides nothing: invisible characters, what files and settings of the repo and the owner hide, quoted names, and warns of what runs",
-			work: func(weather *gittest.Repo, github *forgetest.GitHub) {
-				weather.Commit("chore: attributes and a submodule", map[string]string{".gitattributes": "*.sh -diff\n",
-					".gitmodules": "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n"})
-				// each setting of the repo and the owner that would hide a part of the change, or change its form
-				attributes := filepath.Join(os.Getenv("HOME"), "attributes")
-				os.WriteFile(attributes, []byte("*.lock binary\n"), 0o644)
-				info := filepath.Join(weather.Top, weather.Git("rev-parse", "--git-path", "info/attributes"))
-				os.WriteFile(info, []byte("*.md -diff\n"), 0o644)
-				for name, value := range map[string]string{"diff.noprefix": "true", "diff.ignoreSubmodules": "all",
-					"diff.submodule": "log", "core.quotePath": "false", "color.diff": "always"} {
-					weather.Git("config", name, value)
-				}
-				for name, value := range map[string]string{"core.attributesFile": attributes, "core.bigFileThreshold": "10",
-					"diff.renames": "false"} {
-					weather.Git("config", "--global", name, value)
-				}
-				weather.Git("push", "--quiet", "origin", "main", "main:dev")
-				weather.Git("push", "--quiet", github.Repo, "main")
-				head := weather.CommitOn("main", "feat: run it\u200b\n\nFixes #9\u200b\nand more", map[string]string{
-					"run.sh": "echo hi\u200b there\n", "logo.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "h\u00e4.txt": "one\n",
-					"say \"hi\"\n.txt": "two\n", "sub": gittest.Gitlink(weather.Git("rev-parse", "main")), "package.lock": "lock = 1\n",
-					"notes.md": "a note\n", "forecast.txt": gittest.Removed, "forecast-days.txt": forecast,
-					".github/workflows/ci.yml": "on: push\n", settings.FlakeFile: "{ outputs = _: { }; }\n",
-					settings.FlakeLockFile:         "{}\n",
-					".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\n[repo]\ncheck = \"sh run.sh; true\"\n",
-					// a NUL makes git call a script binary, which the check could still run
-					"check.sh": gittest.Executable("echo checking\n# \x00\n")}, gittest.Contributor)
-				// two commits as someone could write them: one that names another encoding, one with a NUL in its body
-				tree := weather.Git("rev-parse", head+"^{tree}")
-				written := func(parent, headers, message string) string {
-					path := filepath.Join(os.Getenv("HOME"), "commit")
-					identity := gittest.Contributor + " 1798376700 +0100\n"
-					os.WriteFile(path, []byte("tree "+tree+"\nparent "+parent+"\nauthor "+identity+"committer "+identity+
-						headers+"\n"+message), 0o644)
-					return weather.Git("hash-object", "-t", "commit", "-w", "--literally", path)
-				}
-				encoded := written(head, "encoding UTF-16LE\n", "feat: a!\n\nFixes #12\n")
-				head = written(encoded, "", "feat: nul\n\nfirst\x00\nFixes #13 after nul\n")
-				github.Pull(5, "Run\u200b it", "contributor", "run\u200d-it", head, weather.Top)
-				github.Close(5)
-			},
-			arguments: []string{"5", "--dry-run"},
-			output: []string{"/owner/weather/pull/5 by @contributor -> dev, 3 commits\n  Run\\u200b it\n\n  ",
-				" feat: nul\n    Author: Contributor <contributor@example.org>\n    first\\x00\n    Fixes #13 after nul\n  ",
-				" feat: a!\n    Author: Contributor <contributor@example.org>\n    Fixes #12\n  ",
-				" feat: run it\\u200b\n    Author: Contributor <contributor@example.org>\n    Fixes #9\\u200b\n    and more\n" +
-					"  13 files changed, 13 insertions\n\n",
-				"\nlogo.png  binary, 16 bytes, new, not executable\n  git show ", ":logo.png | cat -v\n",
-				"\ncheck.sh  binary, 18 bytes, new, executable\n  git show ", ":check.sh | cat -v\n",
-				"\nrun.sh  +1 -0, new, mode 100644\n@@ -0,0 +1 @@\n+echo hi\\u200b there\n", "\nh\u00e4.txt  +1 -0, new, mode 100644\n",
-				"\nsay \"hi\"\\x0a.txt  +1 -0, new, mode 100644\n", "\nsub  +1 -0, new, mode 160000\n",
-				"+Subproject commit ", "\npackage.lock  +1 -0, new, mode 100644\n", "+lock = 1\n",
-				"\nnotes.md  +1 -0, new, mode 100644\n", "+a note\n", "\nforecast-days.txt  +0 -0, renamed from forecast.txt\n",
-				"\nwarning: pull request #5 is closed\nwarning: run.sh:1 has hidden characters, shown as escapes\n" +
-					"warning: check.sh becomes executable\n" +
-					"warning: .github/workflows/ci.yml changes, which runs on your runner\n" +
-					"warning: flake.lock changes, which the checks use\n" +
-					"warning: flake.nix changes, which the checks run\n" +
-					"warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n" +
-					"warning: .claude/cortex.toml changes what runs with your rights\n  check: not set -> sh run.sh; true\n" +
-					"warning: 2 binary files not shown; the checks may run them\n",
-				"'Merge pull request #5 from\n  contributor/run\\u200d-it'\n", "\n  git push origin '<merge>:refs/heads/dev'\n"},
-			absent:    []string{"? [y/N]"},
-			unchanged: true,
-		},
-		{
-			name: "a number that is also a branch",
-			work: func(weather *gittest.Repo, _ *forgetest.GitHub) {
-				weather.Git("branch", "5")
-			},
-			arguments: []string{"5", "--yes"},
-			output:    []string{"error: 5 is both a branch and a pull request number\n"},
-			absent:    []string{"hint:"},
-			code:      1,
-			unchanged: true,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			gittest.Isolate(t)
-			weather, remote := gittest.WithOrigin(t, "weather", map[string]string{"README.md": "weather\n", "forecast.txt": forecast})
-			github := forgetest.NewGitHub(t, "owner", "weather")
-			weather.Git("push", "--quiet", github.Repo, "main")
-			ran := filepath.Join(t.TempDir(), "ran")
-			check := c.check
-			if check == "" {
-				check = "true"
-			}
-			gittest.UserSettings(t, fmt.Sprintf("[repo]\ncheck = %q\n[memory]\nstatus_command = %q\n[forge]\nowner = \"owner\"\n",
-				strings.ReplaceAll(check, marker, ran), c.status))
-			c.work(weather, github)
-			weather.Git("fetch", "--quiet", "origin")
-			devs := remote
-			if c.local {
-				weather.Git("remote", "remove", "origin")
-				devs = weather.Top
-			}
-			devBefore := gittest.Run(t, devs, "git", "rev-parse", "dev")
-			before := weather.State(remote)
-			t.Chdir(weather.Top)
+// scene is the repo weather with origin on the stand-in for the Forgejo.
+type scene struct {
+	t       *testing.T
+	repo    *gittest.Repo
+	remote  string
+	forgejo *forgetest.Forgejo
+	github  *forgetest.GitHub
+	// fork is the builder's, in a session.
+	fork string
+	// ran is a file that the check checkRuns makes.
+	ran string
+	// config is the user's settings file by its tables.
+	config map[string]string
+}
 
-			var out bytes.Buffer
-			p := &output.Printer{Asks: true, Out: &out, Err: &out, In: bufio.NewReader(strings.NewReader(c.answer))}
-			code := pr.Run(p, c.arguments)
-			text := out.String()
-			gittest.Contains(t, text, c.output...)
-			for _, part := range c.absent {
-				if strings.Contains(text, part) {
-					t.Errorf("%q in\n%s", part, text)
-				}
+// newScene is the scene of the owner, whose git reaches origin over SSH.
+func newScene(t *testing.T) *scene {
+	t.Helper()
+	gittest.Isolate(t)
+	repo, remote := gittest.WithOrigin(t, "weather", map[string]string{"README.md": "weather\n", "forecast.txt": forecast})
+	s := &scene{t: t, repo: repo, remote: remote, forgejo: forgetest.NewForgejo(t, "owner", "weather", remote),
+		ran: filepath.Join(t.TempDir(), "ran")}
+	t.Setenv("RAN", s.ran)
+	repo.Git("remote", "set-url", "origin", s.forgejo.SSH())
+	s.config = map[string]string{"repo": `check = "true"`, "commit": "form = false",
+		"forge": fmt.Sprintf("url = %q\ntoken_file = %q", s.forgejo.URL, s.forgejo.TokenFile)}
+	s.set("repo", `check = "true"`)
+	t.Chdir(repo.Top)
+	return s
+}
+
+// set writes the user's settings with another content for one table.
+func (s *scene) set(table, content string) {
+	s.t.Helper()
+	s.config[table] = content
+	text := ""
+	for table, content := range s.config {
+		text += "[" + table + "]\n" + content + "\n"
+	}
+	gittest.UserSettings(s.t, text)
+}
+
+// session makes the scene that of a session, whose account has a fork and may only read the repo; SSH fails there.
+func (s *scene) session() {
+	s.t.Helper()
+	fork, token := s.forgejo.Fork("builder")
+	s.fork = fork
+	s.t.Setenv(hooks.ProjectVariable, s.repo.Top)
+	s.t.Setenv("GIT_SSH_COMMAND", "false")
+	// a helper that writes down every key it hears of
+	s.repo.Git("config", "--global", "credential.helper", "store")
+	s.set("forge", fmt.Sprintf("url = %q", s.forgejo.URL))
+	s.set("session", fmt.Sprintf("token_file = %q\nfork = true", token))
+}
+
+// signing has git sign with a stand-in for gpg, which fails where the file it returns exists.
+func (s *scene) signing() string {
+	s.t.Helper()
+	program, broken := filepath.Join(os.Getenv("HOME"), "gpg"), filepath.Join(os.Getenv("HOME"), "broken")
+	gittest.Write(s.t, program, "#!/bin/sh\ncat > /dev/null\nif test -e "+broken+"; then echo 'no such key' >&2; exit 1; fi\n"+
+		"date '+signature made at %N' >&2\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho\necho signed\n"+
+		"echo '-----END PGP SIGNATURE-----'\n")
+	if err := os.Chmod(program, 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	s.repo.Git("config", "--global", "gpg.program", program)
+	s.repo.Git("config", "--global", "commit.gpgSign", "true")
+	return broken
+}
+
+// onBranch makes the branch from main and commits to it.
+func (s *scene) onBranch() {
+	s.t.Helper()
+	s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "main")
+	s.repo.Commit("feat(view): show five days\n\n- A forecast for five days.", map[string]string{"forecast.txt": "one\nTWO\nthree\n"})
+	s.repo.Commit("test(view): five days", map[string]string{"view-test.txt": "five\n"})
+}
+
+// onMain commits files on origin's main, as a merge would.
+func (s *scene) onMain(message string, files map[string]string) {
+	s.t.Helper()
+	main := s.repo.Git("--git-dir="+s.remote, "rev-parse", "main")
+	s.repo.Git("fetch", "--quiet", s.remote, "main")
+	s.repo.Git("push", "--quiet", s.remote, s.repo.CommitOn(main, message, files)+":refs/heads/main")
+}
+
+// state is everything that must stay as it is until the owner says yes.
+func (s *scene) state() string {
+	s.t.Helper()
+	state := []string{s.repo.State(s.remote), fmt.Sprint(s.forgejo.WriteCount()),
+		s.repo.Git("log", "--walk-reflogs", "--no-show-signature", "--format=%gd %H %gs", "--branches")}
+	if s.fork != "" {
+		state = append(state, gittest.Run(s.t, s.fork, "git", "for-each-ref"))
+	}
+	return strings.Join(state, "\n")
+}
+
+// run runs cortex pr with the answers given. Nothing it prints or leaves holds a token.
+func (s *scene) run(answer string, arguments ...string) (string, int) {
+	s.t.Helper()
+	text, code := gittest.Answer(pr.Run, strings.NewReader(answer), arguments...)
+	s.noToken(text)
+	return text, code
+}
+
+// noToken says that neither the text nor a file of the repo, the home folder or the forge's repos holds a token.
+func (s *scene) noToken(text string) {
+	s.t.Helper()
+	if strings.Contains(text, forgetest.Token) {
+		s.t.Errorf("a token is printed:\n%s", text)
+	}
+	for _, folder := range []string{s.repo.Top, os.Getenv("HOME"), s.remote, s.fork} {
+		if folder == "" {
+			continue
+		}
+		filepath.WalkDir(folder, func(path string, entry os.DirEntry, _ error) error {
+			if content, _ := os.ReadFile(path); strings.Contains(string(content), forgetest.Token) {
+				s.t.Errorf("a token is in %s", path)
 			}
-			if strings.ContainsAny(text, "\u200b\u200d") {
-				t.Errorf("an invisible character passed as it is:\n%q", text)
-			}
-			if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "cortex-apart-*")); len(left) > 0 {
-				t.Errorf("the git dir apart is still there: %q", left)
-			}
-			if code != c.code {
-				t.Errorf("exit %d:\n%s", code, text)
-			}
-			if _, err := os.Stat(ran); (err == nil) != c.checked {
-				t.Errorf("the check ran: %v", err == nil)
-			}
-			if c.unchanged {
-				if after := weather.State(remote); after != before {
-					t.Errorf("changed from\n%s\nto\n%s", before, after)
-				}
-				return
-			}
-			for path, content := range c.dev {
-				if got := gittest.Run(t, devs, "git", "show", "dev:"+path) + "\n"; got != content {
-					t.Errorf("dev's %s is %q, want %q", path, got, content)
-				}
-				if c.local && weather.Read(path) != content {
-					t.Errorf("the checked out %s is %q, want %q", path, weather.Read(path), content)
-				}
-			}
-			if status := weather.Git("status", "--porcelain"); c.local && status != "" {
-				t.Errorf("the checkout of dev differs from dev: %s", status)
-			}
-			if weather.Git("branch", "--list", "forecast-view") != "" {
-				t.Errorf("forecast-view is still there")
-			}
-			if c.pull {
-				parents := gittest.Run(t, devs, "git", "log", "-1", "--format=%P%n%s%n%an", "dev")
-				head := gittest.Run(t, github.Repo, "git", "rev-parse", "refs/pull/5/head")
-				want := devBefore + " " + head + "\nMerge pull request #5 from contributor/four-lines\nTest"
-				if parents != want {
-					t.Errorf("dev's commit is\n%s\nwant\n%s", parents, want)
-				}
-			}
+			return nil
 		})
 	}
 }
 
-// branch makes forecast-view from dev, and moves dev on in another file if behind is set.
-func branch(behind bool) func(weather *gittest.Repo, _ *forgetest.GitHub) {
-	return func(weather *gittest.Repo, _ *forgetest.GitHub) {
-		weather.Git("branch", "forecast-view", "main")
-		weather.Git("switch", "--quiet", "forecast-view")
-		weather.Commit("feat: a louder forecast", map[string]string{"forecast.txt": "one\nTWO\nthree\n"})
-		weather.Git("switch", "--quiet", "main")
-		if behind {
-			weather.OnDev("feat: more on dev", map[string]string{"README.md": "weather, by the hour\n"})
+// succeeds runs cortex pr, which has to end with 0 and print the parts.
+func (s *scene) succeeds(answer string, arguments []string, parts ...string) string {
+	s.t.Helper()
+	text, code := s.run(answer, arguments...)
+	gittest.Contains(s.t, text, parts...)
+	if code != 0 {
+		s.t.Fatalf("exit %d:\n%s", code, text)
+	}
+	return text
+}
+
+// refuses runs cortex pr, which has to end with the code, print the parts and change nothing.
+func (s *scene) refuses(want int, answer string, arguments []string, parts ...string) string {
+	s.t.Helper()
+	before := s.state()
+	text, code := s.run(answer, arguments...)
+	gittest.Contains(s.t, text, parts...)
+	if code != want {
+		s.t.Errorf("exit %d:\n%s", code, text)
+	}
+	if after := s.state(); after != before {
+		s.t.Errorf("changed from\n%s\nto\n%s", before, after)
+	}
+	return text
+}
+
+// lacks fails the test for each part that text has.
+func (s *scene) lacks(text string, parts ...string) {
+	s.t.Helper()
+	for _, part := range parts {
+		if strings.Contains(text, part) {
+			s.t.Errorf("%q in\n%s", part, text)
 		}
 	}
 }
 
-// withFlake commits a flake on main, and has it on origin's dev and GitHub's main.
-func withFlake(weather *gittest.Repo, github *forgetest.GitHub) {
-	weather.Commit("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
-	weather.Git("push", "--quiet", "origin", "main", "main:dev")
-	weather.Git("push", "--quiet", github.Repo, "main")
+// proposed says that the pull request has the title and the text, comes from the branch of the repo at path, and that
+// the branch is the local one, checked out without a change.
+func (s *scene) proposed(number int, path, name, title, text string) {
+	s.t.Helper()
+	there, here := gittest.Run(s.t, path, "git", "rev-parse", "refs/heads/"+name), s.repo.Git("rev-parse", name)
+	if there != here {
+		s.t.Errorf("%s is at %s on the forge and at %s here", name, there, here)
+	}
+	s.opened(number, name, title, text)
+	if status := s.repo.Git("status", "--porcelain"); status != "" {
+		s.t.Errorf("the checkout differs from its branch: %s", status)
+	}
 }
 
-// openPull opens #5 on GitHub, a commit of someone else on top of main.
-func openPull(weather *gittest.Repo, github *forgetest.GitHub, files map[string]string) {
-	head := weather.CommitOn("main", "feat: four lines", files, gittest.Contributor)
-	github.Pull(5, "Four lines", "contributor", "four-lines", head, weather.Top)
+// opened says that the pull request is open, from the branch, with the title and the text.
+func (s *scene) opened(number int, name, title, text string) {
+	s.t.Helper()
+	pull := s.forgejo.Pull(number)
+	if pull.Head.Ref != name || pull.Title != title || pull.Body != text || pull.State != "open" {
+		s.t.Errorf("pull request #%d is %+v", number, pull)
+	}
+}
+
+// A case that interrupts cortex pr runs this test binary as it.
+func TestMain(m *testing.M) {
+	gittest.Main(m, pr.Name, pr.Run)
+}
+
+func TestPr(t *testing.T) {
+	const title, body = "feat(view): show five days", "- A forecast for five days."
+	cases := []struct {
+		name string
+		run  func(s *scene)
+	}{
+		{
+			name: "opened, run again, updated, and only its words updated",
+			run: func(s *scene) {
+				s.set("repo", checkRuns)
+				s.onBranch()
+				s.succeeds("y\n", nil, "weather  "+branch+" -> main, 2 commits\n\nok      checks   touch \"$RAN\"\n\n  feat(view): show five days\n  - A forecast for five days.\n  2 files changed, 2 insertions, 1 deletion\n\n"+
+					"Open a pull request into main? [y/N] ",
+					"ok      push     "+branch+", not signed\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
+				s.proposed(1, s.remote, branch, title, body)
+				if _, err := os.Stat(s.ran); err != nil {
+					s.t.Errorf("the checks didn't run")
+				}
+
+				unchanged := s.refuses(0, "", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1, unchanged\n")
+				s.lacks(unchanged, "[y/N]")
+
+				s.repo.Commit("fix(view): the width", map[string]string{"view.txt": "wide\n"})
+				s.succeeds("", []string{"--yes"}, "\n  feat(view): show five days\n  - A forecast for five days.\n  3 files changed",
+					"ok      push     "+branch+", not signed\nok      pr       "+s.forgejo.URL+"/pulls/1, updated\n")
+				s.proposed(1, s.remote, branch, title, body)
+
+				file := filepath.Join(s.t.TempDir(), "pr-text.md")
+				gittest.Write(s.t, file, "WIP: Show five days\n\nFixes #12\n\nand more\n")
+				s.succeeds("y\n", []string{"--text", file}, "\n  WIP: Show five days\n  Fixes #12\n\n  and more\n  3 files changed",
+					"\nUpdate pull request #1? [y/N] ", "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1, updated\n")
+				s.proposed(1, s.remote, branch, "WIP: Show five days", "Fixes #12\n\nand more")
+			},
+		},
+		{
+			name: "behind main and signed: a no, no terminal and a dry run leave everything as it was, a yes moves the branch and its files",
+			run: func(s *scene) {
+				s.onBranch()
+				s.signing()
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.repo.Write(map[string]string{"note.txt": "not committed\n"})
+				asked := s.refuses(1, "n\n", nil, "ok      rebase   onto origin/main\n", "Open a pull request into main? [y/N] Aborted.\n")
+				s.lacks(asked, "README.md", "warning")
+				if objects := s.repo.Git("fsck", "--unreachable", "--no-reflogs"); !strings.Contains(objects, "unreachable commit") {
+					s.t.Errorf("it asked before it signed:\n%s", objects)
+				}
+				s.refuses(0, "", []string{"--dry-run"}, "  2 files changed, 2 insertions, 1 deletion\n\n"+
+					"  git rebase --force-rebase -S origin/main "+branch+"\n  git push origin "+branch+"\n  then a pull request into main\n")
+				if err := os.Remove("note.txt"); err != nil {
+					s.t.Fatal(err)
+				}
+				s.succeeds("y\n", nil, "ok      push     "+branch+", signed\n")
+				s.proposed(1, s.remote, branch, title, body)
+				if s.repo.Read("README.md") != "weather, by the hour\n" {
+					s.t.Errorf("the files didn't come along")
+				}
+				if log := s.repo.Git("log", "--format=%an %s", "origin/main..HEAD"); log != "Test test(view): five days\nTest "+title {
+					s.t.Errorf("the commits are now\n%s", log)
+				}
+
+				// main moves on again, so the branch on the forge is replaced
+				was := s.repo.Git("rev-parse", "--short=7", branch)
+				s.onMain("docs: by the minute", map[string]string{"README.md": "weather, by the minute\n"})
+				s.refuses(0, "", []string{"--dry-run"}, "  git push --force-with-lease="+branch+":"+was+" origin "+branch+
+					"\n  then pull request #1 updated\n")
+				s.succeeds("", []string{"--yes"}, "/pulls/1, updated\n")
+				s.proposed(1, s.remote, branch, title, body)
+
+				// signing starts at the first commit without a signature, and keeps all but the hashes from there on
+				gittest.Run(s.t, s.repo.Top, "env", "GIT_COMMITTER_DATE=2026-12-01T10:00:00+01:00",
+					"git", "commit", "--quiet", "--allow-empty", "-m", "docs: signed")
+				signed := s.repo.Git("rev-parse", "HEAD")
+				s.repo.Write(map[string]string{"theirs.txt": "theirs\n"})
+				s.repo.Git("add", "theirs.txt")
+				s.repo.Git("commit", "--quiet", "--no-gpg-sign", "--author", gittest.Contributor, "--date", "2026-12-02T10:00:00+05:00",
+					"-m", "feat: theirs\n\n- By someone else.\n\nFixes #12")
+				s.repo.Commit("docs: signed as well", map[string]string{"note.txt": "a note\n"})
+				history := func() string {
+					return s.repo.Git("log", "--no-show-signature", "--format=%T %an %ae %ad %cn %ce%n%B", "origin/main..HEAD")
+				}
+				before := history()
+				s.succeeds("", []string{"--yes"}, "ok      push     "+branch+", signed\n")
+				s.proposed(1, s.remote, branch, title, body)
+				if after := history(); after != before {
+					s.t.Errorf("the commits were\n%s\nand are\n%s", before, after)
+				}
+				if kept := s.repo.Git("rev-parse", "HEAD~2"); kept != signed {
+					s.t.Errorf("the signed commit was %s and is %s", signed, kept)
+				}
+			},
+		},
+		{
+			name: "signing that fails is shown before the question, and the commits go out unsigned",
+			run: func(s *scene) {
+				s.onBranch()
+				gittest.Write(s.t, s.signing(), "")
+				const warned = "1 deletion\n\nwarning: signing failed, the commits go out unsigned\n"
+				s.refuses(1, "n\n", nil, warned, "\n  no such key\n", "Aborted.\n")
+				s.succeeds("y\n", nil, warned, "ok      push     "+branch+", not signed\n")
+				s.proposed(1, s.remote, branch, title, body)
+			},
+		},
+		{
+			name: "a conflict",
+			run: func(s *scene) {
+				s.onBranch()
+				s.onMain("feat: another two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
+				const conflict = "error: " + branch + " conflicts with main in forecast.txt\nhint:  git rebase origin/main"
+				s.refuses(1, "", []string{"--yes"}, conflict+"\n")
+				s.repo.Git("switch", "--quiet", "main")
+				s.refuses(1, "", []string{branch, "--yes"}, conflict+" "+branch+"\n")
+			},
+		},
+		{
+			name: "a branch with a merge goes out as it is, and replaces nothing on the forge",
+			run: func(s *scene) {
+				theirs := s.repo.CommitOn("main", "feat: theirs", map[string]string{"theirs.txt": "theirs\n"}, gittest.Contributor)
+				s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "main")
+				s.repo.Commit("feat(view): show five days", map[string]string{"view.txt": "five\n"})
+				s.repo.Git("merge", "--quiet", "--no-commit", "--no-ff", theirs)
+				s.repo.Commit("Merge theirs", map[string]string{"fix.txt": "fixed in the merge\n"})
+				s.signing()
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+
+				const stops = "error: " + branch + " has a merge commit and isn't on top of main\nhint:  git "
+				text := s.refuses(1, "", []string{"--yes"}, stops+"merge origin/main\n")
+				s.lacks(text, "checks", "rebase")
+				s.repo.Git("switch", "--quiet", "main")
+				s.refuses(1, "", []string{branch, "--yes"}, stops+"switch "+branch+" && git merge origin/main\n")
+				folder := filepath.Join(s.t.TempDir(), "linked")
+				s.repo.Git("worktree", "add", "--quiet", folder, branch)
+				gittest.ContainsWrapped(s.t, s.refuses(1, "", []string{branch, "--dry-run"}), stops+"-C "+folder+" merge origin/main\n")
+				s.repo.Git("worktree", "remove", folder)
+
+				s.repo.Git("switch", "--quiet", branch)
+				s.repo.Git("merge", "--quiet", "origin/main")
+				goes := func(state string) {
+					s.t.Helper()
+					was := s.repo.Git("rev-parse", branch)
+					listed := s.refuses(0, "", []string{"--dry-run"}, "\n\n  git push origin "+branch+"\n  then ")
+					s.lacks(listed, "git rebase", "warning")
+					s.succeeds("y\n", nil, "ok      push     "+branch+", "+state+"\n")
+					s.proposed(1, s.remote, branch, "feat(view): show five days", "")
+					if is := s.repo.Git("rev-parse", branch); is != was {
+						s.t.Errorf("the branch was at %s and is at %s", was, is)
+					}
+				}
+				goes("not signed")
+
+				// the forge has something newer, before cortex looks and after it
+				s.repo.Git("push", "--quiet", s.remote, s.repo.CommitOn(branch, "fix: elsewhere", nil)+":refs/heads/"+branch)
+				const lost = "error: " + branch + " on origin has commits that aren't here\nhint:  git "
+				s.refuses(1, "", []string{"--yes"}, lost+"pull --no-rebase origin "+branch+"\n")
+				s.repo.Git("switch", "--quiet", "main")
+				s.refuses(1, "", []string{branch, "--yes"}, lost+"switch "+branch+" && git pull --no-rebase origin")
+				s.repo.Git("switch", "--quiet", branch)
+				s.repo.Git("pull", "--quiet", "--no-rebase", "origin", branch)
+				s.repo.Commit("docs: a note", map[string]string{"note.txt": "a note\n"})
+				theirs = s.repo.CommitOn("origin/"+branch, "fix: meanwhile", nil)
+				answer := &gittest.Meanwhile{First: func() {
+					s.repo.Git("push", "--quiet", s.remote, theirs+":refs/heads/"+branch)
+				}, Reader: strings.NewReader("y\n")}
+				text, code := gittest.Answer(pr.Run, answer)
+				gittest.Contains(s.t, text, "error: git push --no-follow-tags origin ", "[rejected]")
+				if there := gittest.Run(s.t, s.remote, "git", "rev-parse", branch); code != 1 || there != theirs {
+					s.t.Errorf("exit %d, or their commit was replaced:\n%s", code, text)
+				}
+
+				// made one commit, it goes the normal way, and replaces the merges it had
+				s.repo.Git("pull", "--quiet", "--no-rebase", "origin", branch)
+				goes("not signed")
+				s.repo.Git("reset", "--quiet", "--soft", "origin/main")
+				s.repo.Commit("feat(view): show five days", nil)
+				s.refuses(0, "", []string{"--dry-run"}, "\n\n  git push --force-with-lease="+branch+":")
+				s.succeeds("y\n", nil, "ok      push     "+branch+", signed\n")
+				s.proposed(1, s.remote, branch, "feat(view): show five days", "")
+
+				// what it brought needs no signature
+				s.repo.Git("merge", "--quiet", "--no-ff", "-m", "Merge theirs", s.repo.CommitOn("main", "feat: more", nil, gittest.Contributor))
+				goes("signed")
+			},
+		},
+		{
+			name: "a rebase that stops without a conflict shows git's reason",
+			run: func(s *scene) {
+				s.onBranch()
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				hook := filepath.Join(s.repo.Top, ".git", "hooks", "pre-rebase")
+				gittest.Write(s.t, hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n")
+				if err := os.Chmod(hook, 0o755); err != nil {
+					s.t.Fatal(err)
+				}
+				text := s.refuses(1, "", []string{"--yes"}, "error: git rebase origin/main exited with ", "\n  not today\n")
+				s.lacks(text, "conflicts")
+			},
+		},
+		{
+			name: "rebase.updateRefs and notes.rewriteRef change no other ref in a dry run",
+			run: func(s *scene) {
+				s.onBranch()
+				s.repo.Git("branch", "feat/below", "HEAD~1")
+				s.repo.Git("switch", "--quiet", "main")
+				s.repo.Git("config", "--global", "rebase.updateRefs", "true")
+				s.repo.Git("config", "--global", "notes.rewriteRef", "refs/notes/*")
+				s.repo.Git("notes", "add", "-m", "mine", branch)
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.refuses(0, "", []string{branch, "--dry-run"}, "ok      rebase   onto origin/main\n", "  git rebase origin/main "+branch+"\n")
+			},
+		},
+		{
+			name: "a red check, and a branch without the flake that main has",
+			run: func(s *scene) {
+				s.onBranch()
+				s.set("repo", `check = "echo 'TWO is shouted'; exit 1"`)
+				s.refuses(1, "", []string{"--yes"}, "failed  checks   ", " exited with 1\n\n  TWO is shouted\n")
+				s.set("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
+				s.succeeds("", []string{"--yes"}, "skipped checks   no flake.nix\n")
+				s.onMain("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
+				s.repo.Git("fetch", "--quiet", "origin")
+				s.repo.Git("branch", "chore/no-flake", s.repo.CommitOn("origin/main", "chore: no flake",
+					map[string]string{settings.FlakeFile: gittest.Removed}))
+				s.refuses(1, "", []string{"chore/no-flake", "--yes"}, "failed  checks   flake.nix removed\n\n  the checks need it\n")
+			},
+		},
+		{
+			name: "Ctrl-C during the checks and SIGTERM at the question leave everything as it was",
+			run: func(s *scene) {
+				s.onBranch()
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				for signal, at := range map[syscall.Signal]struct{ check, ready string }{
+					syscall.SIGINT:  {`touch "$RAN"; sleep 5`, ""},
+					syscall.SIGTERM: {"true", "[y/N]"},
+				} {
+					s.set("repo", fmt.Sprintf("check = %q", at.check))
+					before := s.state()
+					text, temporary, ended := gittest.Interrupt(s.t, func(text string) bool {
+						_, err := os.Stat(s.ran)
+						return strings.Contains(text, at.ready) && (at.ready != "" || err == nil)
+					}, signal, pr.Name)
+					left, _ := os.ReadDir(temporary)
+					if !ended.Signaled() || ended.Signal() != signal || len(left) > 0 || s.state() != before {
+						s.t.Errorf("%v: ended with %v, left %v, or something changed:\n%s", signal, ended, left, text)
+					}
+				}
+			},
+		},
+		{
+			name: "changes and ignored files in the way, a rebase or bisect underway, and commits here and there while the question waits",
+			run: func(s *scene) {
+				// main makes a folder of a link to one, which is in nobody's way
+				s.repo.Write(map[string]string{"documentation/index.md": "days\n"})
+				if err := os.Symlink("documentation", "docs"); err != nil {
+					s.t.Fatal(err)
+				}
+				s.repo.Commit("docs: a link", nil)
+				s.repo.Git("push", "--quiet", s.remote, "main")
+				s.onBranch()
+				s.onMain("docs: no link", map[string]string{"docs": gittest.Removed})
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n", "docs/index.md": "hours\n"})
+				s.refuses(0, "", []string{"--dry-run"}, "ok      checks")
+
+				blocked := func(below string) string {
+					s.t.Helper()
+					text := s.refuses(1, "", []string{"--yes"})
+					gittest.ContainsWrapped(s.t, text, "error: "+branch+" is checked out in "+s.repo.Top+" with changes that would be overwritten\n"+below)
+					return text
+				}
+				s.repo.Write(map[string]string{"README.md": "mine\n", "forecast.txt": "in nobody's way\n"})
+				s.lacks(blocked("  README.md\n"), "forecast.txt")
+				s.repo.Git("add", "README.md")
+				s.repo.Git("restore", "--source=HEAD", "README.md")
+				blocked("  README.md\n")
+				s.repo.Git("restore", "--staged", "--worktree", "README.md", "forecast.txt")
+
+				// where git refuses and no file shows why, its own words do
+				s.repo.Write(map[string]string{"README.md": "mine\n"})
+				for _, mark := range []string{"assume-unchanged", "skip-worktree"} {
+					s.repo.Git("update-index", "--"+mark, "README.md")
+					blocked("  error: Entry 'README.md' not uptodate. Cannot merge.\n")
+					s.repo.Git("update-index", "--no-"+mark, "README.md")
+				}
+				s.repo.Git("restore", "README.md")
+
+				// main brings files where some lie that git ignores, one of them in the place of a folder
+				s.onMain("chore: files", map[string]string{"local.env": "main's\n", "local-folder/file": "main's\n"})
+				gittest.Write(s.t, filepath.Join(s.repo.Top, ".git", "info", "exclude"), "local*\n")
+				for _, ignored := range []string{"local.env", "local-folder", "local.env/below"} {
+					s.repo.Write(map[string]string{ignored: "can't be got back\n"})
+					blocked("  " + ignored + "\n")
+					if s.repo.Read(ignored) != "can't be got back\n" {
+						s.t.Errorf("%s was overwritten", ignored)
+					}
+					if err := os.RemoveAll(strings.TrimSuffix(ignored, "/below")); err != nil {
+						s.t.Fatal(err)
+					}
+				}
+				for i := range 12 {
+					s.repo.Write(map[string]string{fmt.Sprintf("local.env/%02d", i): "can't be got back\n"})
+				}
+				s.refuses(1, "", []string{"--yes"}, "\n  local.env/09\n  and 2 more\n")
+				if err := os.RemoveAll("local.env"); err != nil {
+					s.t.Fatal(err)
+				}
+				s.repo.Write(map[string]string{"local.txt": "in nobody's way\n", "local.env": "main's\n"})
+				s.refuses(0, "", []string{"--dry-run"}, "ok      checks")
+
+				for _, underway := range []struct{ start, end, name string }{
+					{"GIT_SEQUENCE_EDITOR='sed -i 1ibreak' git rebase -i HEAD~1", "git rebase --abort", "rebased"},
+					{"git rebase --apply " + s.repo.CommitOn("main", "feat: two", map[string]string{"forecast.txt": "one\n2\nthree\n"}) + " || true",
+						"git rebase --abort", "rebased"},
+					{"git switch --quiet -c feat/above && git commit --quiet --allow-empty -m above && " +
+						"GIT_SEQUENCE_EDITOR='sed -i 1ibreak' git rebase -i --update-refs HEAD~2",
+						"git rebase --abort && git switch --quiet " + branch + " && git branch --quiet -D feat/above", "rebased"},
+					{"git bisect start HEAD HEAD~2", "git bisect reset", "bisected"},
+				} {
+					gittest.Run(s.t, s.repo.Top, "sh", "-c", underway.start)
+					gittest.ContainsWrapped(s.t, s.refuses(1, "", []string{branch, "--yes"}),
+						"error: "+branch+" is being "+underway.name+" in "+s.repo.Top+"\n")
+					gittest.Run(s.t, s.repo.Top, "sh", "-c", underway.end)
+				}
+				pushes := gittest.Run(s.t, s.remote, "git", "for-each-ref")
+				answer := &gittest.Meanwhile{First: func() {
+					s.repo.Commit("docs: a note", map[string]string{"note.txt": "a note\n"})
+				}, Reader: strings.NewReader("y\n")}
+				text, code := gittest.Answer(pr.Run, answer)
+				gittest.Contains(s.t, text, "error: "+branch+" points to ")
+				if code != 1 || gittest.Run(s.t, s.remote, "git", "for-each-ref") != pushes || s.repo.Read("note.txt") != "a note\n" {
+					s.t.Errorf("exit %d, or something was pushed:\n%s", code, text)
+				}
+
+				s.succeeds("", []string{"--yes"}, "/pulls/1\n")
+				s.repo.Commit("docs: another note", map[string]string{"note.txt": "another note\n"})
+				here, theirs := s.repo.Git("rev-parse", branch), s.repo.CommitOn(branch+"~1", "fix: theirs", nil)
+				answer = &gittest.Meanwhile{First: func() {
+					s.repo.Git("push", "--quiet", "--force", s.remote, theirs+":refs/heads/"+branch)
+				}, Reader: strings.NewReader("y\n")}
+				text, code = gittest.Answer(pr.Run, answer)
+				gittest.Contains(s.t, text, "error: git push ", "(stale info)")
+				if there := gittest.Run(s.t, s.remote, "git", "rev-parse", branch); code != 1 || there != theirs || s.repo.Git("rev-parse", branch) != here {
+					s.t.Errorf("exit %d, or their commit was replaced:\n%s", code, text)
+				}
+			},
+		},
+		{
+			name: "a branch name used again after its merge, and one of a stranger's fork, get a pull request of their own",
+			run: func(s *scene) {
+				fork, _ := s.forgejo.Fork("stranger")
+				s.onBranch()
+				s.succeeds("", []string{"--yes"}, "/pulls/1\n")
+				s.forgejo.Click(1)
+				text := s.refuses(1, "", []string{"--yes"}, "error: "+branch+" has no commits that main doesn't have\n")
+				s.lacks(text, "weather  ")
+				s.repo.Git("switch", "--quiet", "main")
+				s.repo.Git("branch", "-D", branch)
+				s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "origin/main")
+				s.repo.Commit("feat: a sixth day", map[string]string{"sixth.txt": "six\n"})
+				s.repo.Git("push", "--quiet", fork, "HEAD:refs/heads/"+branch)
+				s.forgejo.Propose("stranger:"+branch, "main", "Mine")
+				s.repo.Git("push", "--quiet", "origin", branch)
+				s.forgejo.Propose(branch, "dev", "Into another branch")
+				// one whose branch isn't there, as a push to refs/for/ makes it
+				s.repo.Git("push", "--quiet", "origin", "main:refs/heads/fix/gone")
+				s.forgejo.Propose("fix/gone", "main", "Gone")
+				s.repo.Git("push", "--quiet", "origin", ":fix/gone")
+				s.succeeds("y\n", nil, "Open a pull request into main? [y/N] ", "skipped push     already up to date\n", "/pulls/5\n")
+				s.proposed(5, s.remote, branch, "feat: a sixth day", "")
+				s.repo.Git("branch", "fix/gone", branch)
+				s.succeeds("y\n", []string{"fix/gone"}, "Open a pull request into main? [y/N] ", "/pulls/6\n")
+
+				// as after an interrupt between the push and the local branch: what was pushed from here counts only once the
+				// local branch had it, and the hint leads on
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.repo.Git("fetch", "--quiet", "origin")
+				s.repo.Git("switch", "--quiet", "--detach", branch)
+				s.repo.Git("rebase", "--quiet", "origin/main")
+				s.repo.Git("push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+branch)
+				s.repo.Git("switch", "--quiet", branch)
+				s.refuses(1, "", []string{"--yes"}, "error: "+branch+" on origin has commits that aren't here\nhint:  git pull --rebase origin "+branch+"\n")
+				s.repo.Git("pull", "--quiet", "--rebase", "origin", branch)
+				s.succeeds("", []string{"--yes"}, "/pulls/5, unchanged\n")
+				s.proposed(5, s.remote, branch, "feat: a sixth day", "")
+			},
+		},
+		{
+			name: "a change to the project's file is shown before the question",
+			run: func(s *scene) {
+				s.repo.Git("switch", "--quiet", "-c", branch)
+				s.repo.Commit("chore: more for the session", map[string]string{
+					".claude/" + settings.FileName:  "[container]\nextra_mounts = [\"~/.ssh\"]\n[repo]\ncheck = \"true\"\n",
+					"testdata/" + settings.FileName: "[container\nnot toml\n"})
+				s.refuses(1, "n\n", nil, "warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n"+
+					"warning: .claude/cortex.toml changes what runs with your rights\n  check: not set -> true\n\nOpen a pull request into main? [y/N] ")
+			},
+		},
+		{
+			name: "without a forge it only pushes, into the default branch's repo whatever that branch is called",
+			run: func(s *scene) {
+				gittest.Run(s.t, s.remote, "git", "branch", "-m", "main", "trunk")
+				s.onBranch()
+				text := s.succeeds("y\n", nil, "weather  "+branch+" -> trunk, 2 commits\n", "Open a pull request into trunk? [y/N] ")
+				s.lacks(text, "main")
+				if base := s.forgejo.Pull(1).Base.Ref; base != "trunk" {
+					s.t.Errorf("the pull request goes into %s", base)
+				}
+				s.refuses(2, "", []string{"trunk"}, "error: branch 'trunk' not found\n"+usage)
+
+				s.repo.Commit("fix: the width", map[string]string{"view.txt": "wide\n"})
+				forge := s.config["forge"]
+				s.set("forge", "")
+				s.refuses(0, "", []string{"--dry-run"}, "\n\n  3 files changed, 3 insertions, 1 deletion\n\nskipped pr       forge.url not set\n\n  git push ")
+				s.succeeds("y\n", nil, "checks   true\n\n  3 files changed, 3 insertions, 1 deletion\n\nPush to origin/"+branch+"? [y/N] ",
+					"ok      push     "+branch+", not signed\nskipped pr       forge.url not set\n")
+				s.set("forge", strings.Replace(forge, "127.0.0.1", "forge.example.org", 1))
+				s.succeeds("", nil, "skipped push     already up to date\nskipped pr       origin is on another host than forge.url\n")
+			},
+		},
+		{
+			name: "in a session: over HTTPS into the fork, without a question or a signature",
+			run: func(s *scene) {
+				s.session()
+				s.signing()
+				s.onBranch()
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				text := s.succeeds("", nil, "ok      rebase   onto origin/main\nok      checks   true\n"+
+					"ok      push     builder/weather "+branch+"\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
+				s.lacks(text, title, "changed", "[y/N]", "signed", "warning")
+				s.proposed(1, s.fork, branch, title, body)
+				if signed := s.repo.Git("cat-file", "commit", "HEAD"); strings.Contains(signed, "gpgsig") {
+					s.t.Errorf("the session signed:\n%s", signed)
+				}
+				s.refuses(0, "", nil, "skipped push     already up to date\n", "/pulls/1, unchanged\n")
+
+				// someone else, such as the owner, commits to the branch in the fork
+				theirs := s.repo.CommitOn(branch, "fix: the owner's own", map[string]string{"owner.txt": "mine\n"})
+				s.repo.Git("push", "--quiet", s.fork, theirs+":refs/heads/"+branch)
+				s.repo.Commit("fix: the width", map[string]string{"view.txt": "wide\n"})
+				address := s.forgejo.URL + "/builder/weather.git"
+				lost := "error: " + branch + " on builder/weather has commits that aren't here\nhint:  git pull --rebase " + address + " " + branch + "\n"
+				s.refuses(1, "", nil, lost)
+				s.repo.Git("pull", "--quiet", "--rebase", s.fork, branch)
+				s.succeeds("", nil, "/pulls/1, updated\n")
+				s.proposed(1, s.fork, branch, title, body)
+
+				// an account that may write into the repo needs no fork
+				s.set("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
+				s.succeeds("", nil, "ok      push     "+branch+"\nok      pr       "+s.forgejo.URL+"/pulls/2\n")
+				s.proposed(2, s.remote, branch, title, body)
+			},
+		},
+		{
+			name: "what is missing is named before the checks run",
+			run: func(s *scene) {
+				s.set("repo", checkRuns)
+				s.onBranch()
+				yes := []string{"--yes"}
+				empty := filepath.Join(os.Getenv("HOME"), "token")
+				gittest.Write(s.t, empty, "\n")
+				wrong := filepath.Join(os.Getenv("HOME"), "wrong")
+				gittest.Write(s.t, wrong, "wrong\n")
+				forge := func(token string) { s.set("forge", fmt.Sprintf("url = %q\n%s", s.forgejo.URL, token)) }
+				forge("")
+				s.refuses(1, "", yes, "error: forge.token_file is not set, and forge.url needs it\n")
+				forge(`token_file = "~/token"`)
+				s.refuses(1, "", yes, "error: no token in ~/token (forge.token_file)\n")
+				forge(`token_file = "~/wrong"`)
+				s.refuses(1, "", yes, "error: the forge refused the token (forge.token_file)\n")
+				s.t.Setenv("GIT_SSH_COMMAND", "false")
+				s.refuses(1, "", yes, "error: git fetch --quiet --prune origin exited with 128\n  ")
+				s.repo.Git("remote", "rename", "origin", "upstream")
+				s.refuses(1, "", yes, "error: remote 'origin' not found\n")
+				s.repo.Git("remote", "rename", "upstream", "origin")
+
+				s.session()
+				session := s.config["session"]
+				s.set("session", "fork = true")
+				s.refuses(1, "", yes, "error: session.token_file is not set, so this session can't open pull requests\n")
+				s.set("session", "token_file = \"~/wrong\"\nfork = true")
+				s.refuses(1, "", yes, "error: the forge refused the token (session.token_file)\n")
+				s.set("session", fmt.Sprintf("token_file = %q\nfork = true", s.forgejo.TokenFile))
+				s.refuses(1, "", yes, "error: this session's account has no fork of owner/weather\n")
+				s.set("session", session)
+				s.set("forge", "")
+				s.refuses(1, "", yes, "error: forge.url is not set, and session.fork needs it\n")
+				s.set("forge", `url = "https://forge.example.org"`)
+				s.refuses(1, "", yes, "error: origin is on another host than forge.url, and session.fork needs the forge\n")
+				if _, err := os.Stat(s.ran); err == nil {
+					s.t.Errorf("the checks ran")
+				}
+			},
+		},
+		{
+			name: "wrong calls, a text without a title, and the help",
+			run: func(s *scene) {
+				s.repo.Git("switch", "--quiet", "--detach")
+				s.refuses(2, "", nil, "error: not on a branch\n"+usage)
+				s.refuses(2, "", []string{"main"}, "error: main can't go into itself\n"+usage)
+				s.refuses(2, "", []string{"feat/nothing"}, "error: branch 'feat/nothing' not found\n"+usage)
+				for _, arguments := range [][]string{{"main", "dev"}, {"--draft"}, {"--text", ""}} {
+					s.refuses(2, "", arguments, "error: pr takes a branch or the number of a pull request, --text, --yes and --dry-run\n"+usage)
+				}
+				s.refuses(2, "", []string{"14", "--text", "pr-text.md"}, "error: --text goes with a branch, not with a number\n"+usage)
+				s.refuses(2, "", []string{"14", "--yes"}, "error: --yes doesn't go with a number: someone else's pull request always asks\n"+usage)
+				s.onBranch()
+				s.refuses(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md not found\n")
+				s.repo.Write(map[string]string{"pr-text.md": "\nonly text\n"})
+				s.refuses(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md has no title in its first line\n")
+				s.refuses(0, "", []string{"--help"}, usage+"\nBrings a branch up to date, ")
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.run(newScene(t)) })
+	}
 }

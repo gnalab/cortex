@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -265,7 +266,63 @@ func (p *Printer) Pairs(pairs [][2]string) {
 
 // Command is a command that a dry run lists, in a block of its own.
 func (p *Printer) Command(text string) {
-	p.indented(commands, lineIndent, "", p.visible(text), true)
+	p.write(commands, false, p.typed(strings.Repeat(" ", lineIndent), text, ""))
+}
+
+// typed are the lines of a command to type, after the prefix and in the color of the code. Where it wraps, a backslash
+// keeps it one command for the shell, so it wraps only between words and not inside quotes; a word too wide for a line
+// passes the edge.
+func (p *Printer) typed(prefix, command, code string) string {
+	const goesOn = " \\"
+	words := strings.Split(holdQuoted(p.visible(command)), " ")
+	for i, word := range words {
+		// the shell knows ~ only at the start of a word, and not in quotes
+		if below, found := strings.CutPrefix(word, p.Home+"/"); found && p.Home != "" {
+			words[i] = "~/" + below
+		}
+	}
+	indent := measure(prefix)
+	parts := []string{strings.Join(words, " ")}
+	if measure(parts[0]) > p.width()-indent {
+		parts = fill(words, p.width()-indent-len(goesOn))
+	}
+	var out strings.Builder
+	for i, part := range parts {
+		if i < len(parts)-1 {
+			part += goesOn
+		}
+		if i > 0 {
+			prefix = strings.Repeat(" ", indent)
+		}
+		out.WriteString(prefix + p.color(code, strings.ReplaceAll(part, heldSpace, " ")) + "\n")
+	}
+	return out.String()
+}
+
+// heldSpace stands for a space that a line doesn't wrap at.
+const heldSpace = "\x00"
+
+// holdQuoted returns a command with heldSpace for the spaces inside quotes and those after a backslash.
+func holdQuoted(command string) string {
+	var held strings.Builder
+	var quote rune
+	escaped := false
+	for _, letter := range command {
+		switch {
+		case letter == ' ' && (quote != 0 || escaped):
+			held.WriteString(heldSpace)
+			escaped = false
+			continue
+		case escaped:
+		case quote == 0 && (letter == '\'' || letter == '"'):
+			quote = letter
+		case letter == quote:
+			quote = 0
+		}
+		escaped = letter == '\\' && quote != '\'' && !escaped
+		held.WriteRune(letter)
+	}
+	return held.String()
 }
 
 // Text is a line of its own, such as where to read more.
@@ -295,11 +352,16 @@ func (p *Printer) Warning(text string, below ...string) {
 	}
 }
 
-// Hint is the way on after something that stopped, which is no error of its own.
-func (p *Printer) Hint(text string) {
+// Hint is the command to type after something that stopped, which is no error of its own.
+func (p *Printer) Hint(command string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	p.prefixed(hintPrefix, p.visible(p.Paths(text)))
+	p.hint(command)
+}
+
+// hint is Hint for a caller that holds the lock.
+func (p *Printer) hint(command string) {
+	p.writeTo(p.Err, messages, false, p.typed(hintPrefix, command, ""))
 }
 
 // Ask asks a question that names its action, with no as the default: y or yes answers it; anything else, Enter, no
@@ -322,6 +384,19 @@ func (p *Printer) Ask(action string) bool {
 	return false
 }
 
+// AskAgain shows what is wrong and asks whether to try again; after a yes, the errors don't count.
+func (p *Printer) AskAgain(problems []error, action string) bool {
+	failed := p.failed
+	for _, problem := range problems {
+		p.Error(problem)
+	}
+	if !p.Ask(action) {
+		return false
+	}
+	p.failed = failed
+	return true
+}
+
 // Link is text that opens the address in a terminal that supports it; elsewhere the address follows the text.
 // https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
 func (p *Printer) Link(text, address string) string {
@@ -336,6 +411,16 @@ func (p *Printer) Link(text, address string) string {
 // WayOut is an error with a hint below it.
 type WayOut interface {
 	WayOut() string
+}
+
+// CommandOut is an error whose hint is a command to type.
+type CommandOut interface {
+	CommandOut() string
+}
+
+// Below is an error with lines that belong to it below it, such as the files it is about.
+type Below interface {
+	Below() []string
 }
 
 // Usage is an error of the command line, with the form the command takes.
@@ -357,20 +442,28 @@ func (p *Printer) Error(err error) {
 	p.wrong = p.wrong || errors.As(err, &wrong)
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	text, below := err.Error(), ""
+	text, below := err.Error(), []string(nil)
 	var failed *process.Error
 	if errors.As(err, &failed) {
 		// what wraps the program's error comes first
 		text = strings.TrimSuffix(text, failed.Error()) + fmt.Sprintf("%s exited with %d", failed.Command, failed.Code)
-		below = failed.Stderr
+		below = Lines(failed.Stderr)
+	}
+	var about Below
+	if errors.As(err, &about) {
+		below = about.Below()
 	}
 	p.message(p.color(red, strings.TrimSpace(errorPrefix)), p.visible(p.Paths(text)))
-	for _, line := range Lines(below) {
+	for _, line := range below {
 		p.messageLine(lineIndent, p.visible(p.Paths(line)), false)
 	}
 	var way WayOut
 	if errors.As(err, &way) && way.WayOut() != "" {
 		p.prefixed(hintPrefix, p.visible(p.Paths(way.WayOut())))
+	}
+	var command CommandOut
+	if errors.As(err, &command) {
+		p.hint(command.CommandOut())
 	}
 	var usage Usage
 	if errors.As(err, &usage) {
@@ -447,16 +540,16 @@ func Count(number int, noun string) string {
 	return fmt.Sprintf("%d %ss", number, noun)
 }
 
-// Size is a number of bytes, exact, with a comma between thousands.
+// Size is a number of bytes in the largest unit it fills, in powers of 1024, rounded to a whole number.
 func Size(bytes int64) string {
-	digits := fmt.Sprint(bytes)
-	for i := len(digits) - 3; i > 0; i -= 3 {
-		digits = digits[:i] + "," + digits[i:]
+	const kib, mib = 1 << 10, 1 << 20
+	switch {
+	case bytes >= mib:
+		return fmt.Sprintf("%d MiB", (bytes+mib/2)/mib)
+	case bytes >= kib:
+		return fmt.Sprintf("%d KiB", (bytes+kib/2)/kib)
 	}
-	if bytes == 1 {
-		return "1 byte"
-	}
-	return digits + " bytes"
+	return Count(int(bytes), "byte")
 }
 
 // WrongCallCode is the exit code after a wrong call; anything else that fails ends with 1.
@@ -506,9 +599,40 @@ type problem struct{ text, wayOut string }
 func (p problem) Error() string  { return p.text }
 func (p problem) WayOut() string { return p.wayOut }
 
-// Problem is an error with a hint: a command, or what the reader can't know from the error.
+// Problem is an error with a hint that says what the reader can't know from the error.
 func Problem(text, wayOut string) error {
 	return problem{text, wayOut}
+}
+
+type commandProblem struct{ text, command string }
+
+func (c commandProblem) Error() string      { return c.text }
+func (c commandProblem) CommandOut() string { return c.command }
+
+// CommandProblem is an error whose hint is the command to type.
+func CommandProblem(text, command string) error {
+	return commandProblem{text, command}
+}
+
+type filesProblem struct {
+	text  string
+	files []string
+}
+
+// mostFiles is how many files an error names.
+const mostFiles = 10
+
+func (f filesProblem) Error() string { return f.text }
+func (f filesProblem) Below() []string {
+	if more := len(f.files) - mostFiles; more > 0 {
+		return append(slices.Clone(f.files[:mostFiles]), fmt.Sprintf("and %d more", more))
+	}
+	return f.files
+}
+
+// FilesProblem is an error about files, which stand below it.
+func FilesProblem(text string, files []string) error {
+	return filesProblem{text, files}
 }
 
 type usageError struct{ text, usage string }

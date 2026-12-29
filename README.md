@@ -22,8 +22,8 @@ nix run github:gnalab/cortex -- <command>
 pushed yet, also in files a later commit deleted. From `nix flake check` the checks that pass are
 counted, and each one that fails is named with its reasons; another command is named in its row,
 with its output below, also when it passes. The exit code is 1 if anything failed. Without
-`flake.nix` the default check is skipped; in merge and review a change that removes the `flake.nix`
-of the branch it goes onto fails the checks instead, since nothing would be checked.
+`flake.nix` the default check is skipped; in pr and review a change that removes the `flake.nix` of
+the branch it goes into fails the checks instead, since nothing would be checked.
 
 ```text
 ~/weather $ cortex check
@@ -43,13 +43,15 @@ state, what it is about, a detail and, for a step that took a second or more, it
 terminal the states are colored, a running step shows `...` and its seconds, and its result replaces
 it. With `NO_COLOR`, or when the output isn't a terminal, there is no color and only finished rows
 are printed. No line is wider than the terminal or 100 characters; a longer one wraps with its
-indentation. An error starts with `error:` and names the thing and the reason; a `hint:` below it
-gives a command, or what the error can't say. Warnings start with `warning:`. A question shows its
-default, `[y/N]`; Enter is no. Any answer but yes prints `Aborted.`, and the command ends with exit
-code 1. A question is asked only when standard input is a terminal; otherwise it is shown, followed
-by `Aborted.`, and nothing is read, so a script uses `--yes` where a command has it. A call that a
-command doesn't take, such as an unknown command or option, an argument too many or a value an
-option doesn't know, ends with exit code 2; anything else that fails ends with 1.
+indentation. A command to type, in a hint or a dry run, goes on after a backslash instead, and a
+word of it that is wider than a line isn't cut. An error starts with `error:` and names the thing
+and the reason; a `hint:` below it gives a command, or what the error can't say. Warnings start with
+`warning:`. A question shows its default, `[y/N]`; Enter is no. Any answer but yes prints
+`Aborted.`, and the command ends with exit code 1. A question is asked only when standard input is a
+terminal; otherwise it is shown, followed by `Aborted.`, and nothing is read, so a script uses
+`--yes` where a command has it. A call that a command doesn't take, such as an unknown command or
+option, an argument too many or a value an option doesn't know, ends with exit code 2; anything else
+that fails ends with 1.
 
 Text from a commit or a change shows as escapes what would act on the terminal or shows nothing:
 control characters but the tab, invalid UTF-8, Unicode's format characters (category Cf, such as
@@ -90,73 +92,112 @@ Push to origin/main? [y/N] y
 ok      push     origin/main
 ```
 
-`cortex merge <branch>` merges a finished branch into `dev`; without a branch it takes the one
-checked out. It fetches `origin`, shows what `memory.status_command` says about the branch,
-rebases the branch onto `origin/dev` where it isn't on top of it, and runs `repo.check` on the
-result in a checkout of its own. It shows the commits and the summary of the change, and a change
-the branch makes in the project's file to a setting that `cortex save` shows as a warning is shown
-the same way. It asks, then pushes to `dev` and deletes the branch, unless it is checked out
-somewhere. A conflict or a failed check stops it, and nothing changes. Without a remote, the local
-`dev` takes the result.
+`cortex pr` gets a branch into the remote's default branch as a pull request; without a branch it
+takes the one checked out. It fetches `origin`, rebases the branch onto the default branch where it
+isn't on top of it, and runs `repo.check` on the result in a checkout of its own. It shows the
+title, the text and the summary of the change, and a change the branch makes in the project's file
+to a setting that `cortex save` shows as a warning is shown the same way. It asks, then pushes the
+branch, has the local one follow with the files of its checkout, and opens the pull request or
+updates the one that is open. Whether a pull request is finished isn't its business. Run again
+without a change, it changes nothing and doesn't ask.
 
 ```text
-~/weather $ cortex merge forecast-view
-weather  forecast-view -> dev, 3 commits
+~/weather $ cortex pr
+weather  feat/forecast-view -> main, 1 commit
 
-ok      status   forecast-view: the review is clean
-ok      rebase   onto origin/dev
-ok      checks   2 passed                              9 s
+ok      rebase   onto origin/main
+ok      checks   7 passed                             12 s
 
-  3c1f2a9 fix: the view's width
-  8e0b4d1 test: the view
-  5a7c9f2 feat: a view of the forecast
-  3 files changed, 40 insertions, 2 deletions
+  feat(view): show five days
+  - A forecast for five days.
+  6 files changed, 184 insertions, 12 deletions
 
-Merge into dev? [y/N] y
+Open a pull request into main? [y/N] y
 
-ok      merge    dev is now at 3c1f2a9
-ok      delete   forecast-view
+ok      push     feat/forecast-view, signed
+ok      pr       https://git.example.org/owner/weather/pulls/7
 ```
 
-`cortex merge <number>` takes a pull request from GitHub, of the repo with the same name in the
-account `forge.owner`. It fetches its commits without a key and shows each with its author and whole
-message, the summary of the change to `dev`, and the change itself file by file. It shows them from
-a git directory of its own, where no setting and no attribute of the repo, the user or the system
-counts, so no submodule is left out, and a file is binary only by git's own test of its content,
-such as a NUL in it. A binary file is named with its size, whether it is new and whether it is
-executable, above the command that shows its content safely, and a warning says that its content
-wasn't shown and that the checks may run it. A line with hidden characters, a file that becomes
-executable, and a change to `flake.nix`, `flake.lock` or a workflow of the forges are each named
-with `warning:`, and so is a pull request that isn't open. A change in the project's file to a
-setting that save shows as a warning is shown as for a branch. Nothing of it runs before the
-question, which it asks even with `--yes`, so it doesn't run in a script. After a yes it merges the
-pull request with a merge commit whose parents are `dev` and its last commit, so its commits keep
-their author and hash, runs the checks on the merge, whose files are written the same way, without a
-filter that a setting names, and pushes it to `dev`. The base of the merge is where the pull request
-left `main`. A conflict stops it. Without a remote the local `dev` takes the merge, and where `dev`
-is checked out its files are written the same way.
+`--text <file>` gives the title and the text, written like a commit message: the title in the first
+line, an empty line, then the text. The title goes to the forge as it is. Without it a new pull
+request takes those of the branch's first commit, and an open one keeps its own.
 
-`memory.status_command` gets the repo's name and the branch; with exit code 0 its line is shown
-as ok, otherwise as a warning with its output. `--yes` merges a branch without asking, and
-`--dry-run` lists the git commands; neither changes anything but the remote-tracking branches that
-the fetch updates.
+Where git is set to sign commits, with `commit.gpgSign`, the branch's commits since the default
+branch are signed before the question, from the first one without a signature, whoever wrote them.
+If signing fails, cortex says why, and the commits go out unsigned after a yes.
 
-`cortex review` merges the state of `dev` into `main` as one commit, so `dev` keeps every commit
-and `main` gets one per review. It fetches `origin` and finds `main`'s newest commit whose files
-`dev` once had. If `main` got a commit since then whose change `dev` lacks, such as a fix made on
-`main` directly, it names it and stops, since the state of `dev` would undo it. It runs the checks,
+A branch with a merge commit goes out as it is, since a rebase or a new signature would give the
+commits it brought new hashes, or lose what was changed in the merge. It is pushed without force, so
+if the forge has a commit that it lacks, cortex stops and names the command that merges it. If the
+branch isn't on top of the default branch, cortex stops and names the command that merges that. The
+row of the push says `signed` only if all of the branch's own commits are.
+
+A conflict, a failed check, a no, an interrupt and `--dry-run` leave the branch, its files and the
+forge as they were; only the remote-tracking branches that the fetch updates change. The push of a
+branch without a merge replaces the one on the forge only at the commit it is known to have there,
+and only if the local branch once had that commit, or the default branch has it. Otherwise cortex
+names the branch and the command that gets its commits. A local branch that would have to move stops
+it before the checks if its checkout has changes or files in the way, which cortex names, those that
+git ignores included, or if a rebase or a bisect of it is underway. `--yes` doesn't ask, and
+`--dry-run` lists the git commands.
+
+The forge is the Forgejo at `forge.url`, with the token in `forge.token_file`; which repo it is
+there comes from the address of `origin`. Without `forge.url`, or with `origin` on another host,
+cortex only pushes, and says so.
+
+In a session, where the variable `CORTEX_PROJECT` is set, cortex reaches the forge over HTTPS with
+the token in `session.token_file`, for fetching too. It asks nothing, signs nothing, and doesn't
+show the title, the text and the summary. With `session.fork` it pushes into the fork of the repo
+that the token's account has, and opens the pull request from there. The token goes to git through
+its environment and only for the host of `forge.url`; no command line, address or output holds it.
+
+`cortex pr <number>` takes a pull request that someone else opened on GitHub, in the repo that
+`pr.others` names. It fetches its commits without a key and shows each with its author and whole
+message, the summary of the change to the default branch, and the change itself file by file. It
+shows them from a git directory of its own, where no setting and no attribute of the repo, the user
+or the system counts, so no submodule is left out, and a file is binary only by git's own test of
+its content, such as a NUL in it. A binary file is named with its size, whether it is new and
+whether it is executable, above the command that shows its content safely, and a warning says that
+its content wasn't shown and that the checks may run it. A line with hidden characters, a file that
+becomes executable, and a change to `flake.nix`, `flake.lock` or a workflow of the forges are each
+named with `warning:`, and so is a pull request that isn't open. A change in the project's file to a
+setting that save shows as a warning is shown as for a branch.
+
+Nothing of it runs before the question. It always asks, so it takes no `--yes` and needs a terminal,
+and it doesn't run in a session. After a yes git's editor opens for the title and the text, with
+their title and its number on GitHub, `(GH-14)`; a title that `commit.form` refuses can be edited
+again, and an empty one stops cortex. The text may have lines that start with `#`; only the line
+with `>8` and what is below it is left out. Then it merges the pull request with a merge commit
+whose parents are the default branch and its last commit, so its commits keep their author and hash,
+and runs the checks on the merge, whose files are written without a filter that a setting names. The
+merge goes out as the branch `pr-14`, with a pull request on the Forgejo like any other branch. A
+local branch isn't made for it, and one of that name isn't touched. A conflict stops it.
+
+Run again, `cortex pr 14` makes the merge anew and updates that pull request, whose title and text
+it opens in the editor. It replaces `pr-14` on the forge only if that is a merge as cortex makes it,
+which was pushed from this repo or has brought only commits of the pull request, or if the default
+branch has all of it. Anything else, such as a commit on top or a change in the merge, stops it once
+the pull request is shown. The hint gets `pr-14` and merges the commit that was shown into it; from
+then on it is a branch like any other, which `cortex pr` takes. To change something in `pr-14`,
+check it out in the same way, commit, and run `cortex pr`.
+
+`cortex review` merges the state of `dev` into `main` as one commit, so `dev` keeps every commit and
+`main` gets one per review. It fetches `origin` and finds `main`'s newest commit whose files `dev`
+once had. If `main` got a commit since then whose change `dev` lacks, such as a fix made on `main`
+directly, it names it and stops, since the state of `dev` would undo it. It runs the checks,
 `repo.check`, on what `main` would get, in a checkout of its own, and proposes the title of the
 commit, the changelog and the issues it closes from the commits since the last review. The changelog
-is a line per change that someone who updates notices, starting with `- `; a fix of files that
-other commits since the last review added gets none, since nobody who updates had them, and a
-change that `main` got already with `review <commit>` gets none again; one that `dev` took from a
-commit made on `main` directly keeps its line and its issue. The proposal opens in git's editor.
-The commit on `main` has the files of `dev`, the title as its subject, the changelog as its text and
-a line `Fixes #<n>` per issue in a last paragraph; with no changelog, no text. Review changes
-neither `CHANGELOG.md` nor `dev`. A pull request that `cortex merge <number>` took into `dev`
-becomes a further parent of the commit, and its changelog line names it as `(#14)`, as an issue;
-the subject names it too when every change came through it. If that makes the subject longer than
-72 characters, the editor opens again.
+is a line per change that someone who updates notices, starting with `- `; a fix of files that other
+commits since the last review added gets none, since nobody who updates had them, and a change that
+`main` got already with `review <commit>` gets none again; one that `dev` took from a commit made on
+`main` directly keeps its line and its issue. The proposal opens in git's editor. The commit on
+`main` has the files of `dev`, the title as its subject, the changelog as its text and a line
+`Fixes #<n>` per issue in a last paragraph; with no changelog, no text. Review changes neither
+`CHANGELOG.md` nor `dev`. A merge in `dev` whose subject is
+`Merge pull request #14 from <account>/<branch>` brings the pull request in as a further parent of
+the commit, and its changelog line names it as `(#14)`, as an issue; the subject names it too when
+every change came through it. If that makes the subject longer than 72 characters, the editor opens
+again.
 
 After the checks, review runs Claude Code's own code review, `/code-review`, on the commits since
 the last review at `review.depth`, or `--depth`: `low`, `medium`, `high`, `xhigh` or `max`. The
@@ -268,15 +309,17 @@ setting is an error that names the file and the line.
 | Setting | Decides | Default |
 |---|---|---|
 | `memory.project` | the folder of the project's memory | `.claude` in the repo |
-| `memory.status_command` | the command whose answer merge shows before its question | none |
 | `repo.check` | the command that checks the repo | `nix flake check --keep-going` |
 | `repo.format` | the command that formats every file of the repo | `nix fmt` |
 | `commit.form` | a message is `type(scope): text`, at most 72 characters | `true` |
 | `commit.plain` | special characters are refused in markdown and messages | `false` |
-| `branches.dev`, `branches.main` | the names of the two branches | `dev`, `main` |
-| `forge.url` | the Forgejo that takes the pull requests into `main` | none |
-| `forge.owner` | the account of the repo on the forge and on GitHub | none |
-| `forge.token_file` | the file with the forge's token | none |
+| `branches.dev`, `branches.main` | the two branches of review and the hooks | `dev`, `main` |
+| `forge.url` | the Forgejo that takes the pull requests | none, pr only pushes |
+| `forge.owner` | the account of the repo on the forge, for review | none |
+| `forge.token_file` | the file with your token for the forge | none |
+| `session.token_file` | the file with a session's token for the forge | none, only you open them |
+| `session.fork` | a session pushes into its account's fork, not into the repo | `false` |
+| `pr.others` | where others open pull requests: `https://github.com/<account>/{repo}` | none |
 | `review.depth` | how thorough Claude's code review is; a project may set it | `medium` |
 | `review.command` | the command that runs Claude's code review isolated | none |
 

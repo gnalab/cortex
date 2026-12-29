@@ -24,14 +24,25 @@ type Settings struct {
 	Commit    Commit    `toml:"commit" project:"yes"`
 	Branches  Branches  `toml:"branches"`
 	Forge     Forge     `toml:"forge"`
+	PR        PR        `toml:"pr"`
 	Review    Review    `toml:"review"`
 	Init      Init      `toml:"init"`
 	GitHub    GitHub    `toml:"github"`
 }
 
+// Session.TokenFile is the key a session has on the forge, and Fork tells whether it pushes into the fork of the key's
+// account instead of the repo.
 type Session struct {
-	Host string `toml:"host"`
+	Host      string `toml:"host"`
+	TokenFile Path   `toml:"token_file"`
+	Fork      bool   `toml:"fork"`
 }
+
+// The settings that name a file with a token, as an error names them.
+const (
+	ForgeToken   = "forge.token_file"
+	SessionToken = "session.token_file"
+)
 
 type Container struct {
 	ExtraMounts   []Path   `toml:"extra_mounts" project:"yes"`
@@ -65,6 +76,11 @@ type Forge struct {
 	Owner     string      `toml:"owner"`
 	TokenFile Path        `toml:"token_file"`
 	Repo      RepoOnForge `toml:"repo" project:"yes"`
+}
+
+// PR.Others is the address of the repo where others open pull requests, on GitHub.
+type PR struct {
+	Others string `toml:"others"`
 }
 
 type GitHub struct {

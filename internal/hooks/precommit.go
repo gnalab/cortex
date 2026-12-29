@@ -46,8 +46,8 @@ func preCommit(p *output.Printer) int {
 	if !memory.Inside {
 		for _, path := range changed {
 			if claude.IsInstructionFile(path) {
-				p.Error(output.Problem(path+" belongs in the memory, "+memory.Folder,
-					"git restore --staged "+path))
+				p.Error(output.CommandProblem(path+" belongs in the memory, "+memory.Folder,
+					git.Shown("restore", "--staged", path)))
 			}
 		}
 		if p.Code() != 0 {

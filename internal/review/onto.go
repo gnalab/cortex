@@ -76,7 +76,7 @@ func (o *onto) lacking() error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return output.Problem(fmt.Sprintf("%s has commits that %s lacks: %s", o.mainName, o.devName,
+	return output.CommandProblem(fmt.Sprintf("%s has commits that %s lacks: %s", o.mainName, o.devName,
 		strings.Join(missing, ", ")), "git cherry-pick "+strings.Join(oldestFirst, " "))
 }
 
@@ -123,7 +123,7 @@ func (o *onto) only(commit string) (string, error) {
 	return tree, nil
 }
 
-// pull is a pull request of someone else that dev took in with cortex merge.
+// pull is a pull request of someone else that dev took in with a merge.
 type pull struct {
 	number int
 	head   string

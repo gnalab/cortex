@@ -189,8 +189,8 @@ func (r *reviewing) main() (string, error) {
 	if r.Settings.Forge.URL != "" {
 		return r.Commit(branch)
 	}
-	commit, err := r.Repo.Git("rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}")
-	if err != nil {
+	commit, found := r.Repo.Resolved("refs/heads/" + branch)
+	if !found {
 		return "", r.Missing("branch '" + branch + "'")
 	}
 	return commit, nil
@@ -219,15 +219,15 @@ func (r *reviewing) what(only string) (*what, error) {
 		return &what{revisions: []string{r.onto.base + ".." + r.onto.dev}, from: r.onto.base, to: r.onto.dev,
 			tree: tree, checked: r.onto.dev}, err
 	}
-	commit, err := r.Repo.Git("rev-parse", "--verify", "--quiet", only+"^{commit}")
-	if err != nil {
+	commit, found := r.Repo.Resolved(only)
+	if !found {
 		return nil, output.UsageError("'"+only+"' is not a commit", usage)
 	}
 	if parents, err := r.Repo.Git("rev-list", "--parents", "--max-count=1", commit); err != nil {
 		return nil, err
 	} else if fields := strings.Fields(parents); len(fields) > 2 {
 		second := git.Short(fields[2])
-		return nil, output.WrongCall(output.Problem(git.Short(commit)+" is a merge commit, only its second parent "+
+		return nil, output.WrongCall(output.CommandProblem(git.Short(commit)+" is a merge commit, only its second parent "+
 			second+" can be reviewed", "cortex review "+second))
 	}
 	tree, err := r.onto.only(commit)
@@ -247,8 +247,8 @@ func (r *reviewing) what(only string) (*what, error) {
 	if err != nil {
 		return nil, err
 	}
-	parent, err := r.Repo.Git("rev-parse", "--verify", "--quiet", commit+"^")
-	if err != nil {
+	parent, found := r.Repo.Resolved(commit + "^")
+	if !found {
 		return nil, errors.New(git.Short(commit) + " has no parent")
 	}
 	return &what{revisions: []string{"--no-walk", commit}, from: parent, to: commit, tree: tree,
@@ -336,14 +336,14 @@ func (r *reviewing) land(p proposal, reviewed *what, pulls []pull, summary strin
 	if r.dryRun {
 		return r.showLanding(p, reviewed, parents, branch)
 	}
-	commit, err := r.Repo.Git(r.CommitTree(reviewed.tree, parents, p.message())...)
+	commit, err := r.Repo.Git(r.CommitTree(reviewed.tree, parents, p.message(), r.Signs())...)
 	if err != nil {
 		return err
 	}
 	var specs []string
 	var follows []*way.Follow
 	if r.forgejo != nil {
-		same, err := r.same(left, commit)
+		same, err := r.Same(left, commit)
 		if err != nil {
 			return err
 		}
@@ -416,7 +416,7 @@ func (r *reviewing) shown(p proposal, reviewed *what) ([]string, error) {
 // showLanding shows in a dry run what land would do, with the commit it would make named.
 func (r *reviewing) showLanding(p proposal, reviewed *what, parents []string, branch string) error {
 	const commitName, messageName = "<commit>", "<message>"
-	commands := []string{git.Shown(r.CommitTree(reviewed.tree, parents, messageName)...)}
+	commands := []string{git.Shown(r.CommitTree(reviewed.tree, parents, messageName, r.Signs())...)}
 	if branch == "" {
 		commands = append(commands, git.Shown("update-ref", "refs/heads/"+r.Settings.Branches.Main, commitName))
 	} else {

@@ -11,6 +11,7 @@ import (
 	"cortex/internal/forge"
 	"cortex/internal/git"
 	"cortex/internal/output"
+	"cortex/internal/settings"
 	"cortex/internal/way"
 )
 
@@ -30,16 +31,28 @@ func (r *reviewing) forge() (*forge.Forgejo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return forge.NewForgejo(found.URL, found.Owner, string(found.TokenFile), name)
+	if found.Owner == "" || found.TokenFile == "" {
+		return nil, errors.New("forge.url needs forge.owner and forge.token_file")
+	}
+	token, err := forge.ReadToken(string(found.TokenFile), settings.ForgeToken)
+	if err != nil {
+		return nil, err
+	}
+	return forge.NewForgejo(found.URL, found.Owner, name, token), nil
 }
 
 // open is the pull request of an earlier review that is still open, or nil.
 func (r *reviewing) open() (*forge.Pull, error) {
-	pulls, err := r.forgejo.OpenPulls(r.Settings.Branches.Main, branchPrefix)
-	if err != nil || len(pulls) == 0 {
+	pulls, err := r.forgejo.OpenPulls(r.Settings.Branches.Main, r.forgejo.Name())
+	if err != nil {
 		return nil, err
 	}
-	return &pulls[0], nil
+	for _, pull := range pulls {
+		if strings.HasPrefix(pull.Head.Ref, branchPrefix) {
+			return &pull, nil
+		}
+	}
+	return nil, nil
 }
 
 // goOn waits for the pull request an earlier review left open, after the question, since cortex may merge it.
@@ -69,23 +82,6 @@ func (r *reviewing) branch() (string, string, error) {
 		name = fmt.Sprintf("%s%s-%d", branchPrefix, time.Now().Format(time.DateOnly), number)
 	}
 	return name, "", nil
-}
-
-// same tells whether an earlier commit is the one made now: the same tree, parents and message. The hashes differ by
-// the time, and a signature differs each time.
-func (r *reviewing) same(earlier, commit string) (bool, error) {
-	if earlier == "" {
-		return false, nil
-	}
-	parts := []string{}
-	for _, c := range []string{earlier, commit} {
-		part, err := r.Repo.Git("show", "--no-patch", "--format=%T %P%n%B", c)
-		if err != nil {
-			return false, err
-		}
-		parts = append(parts, part)
-	}
-	return parts[0] == parts[1], nil
 }
 
 // requests are what a review asks of the forge for the branch, in words, as a dry run lists them.

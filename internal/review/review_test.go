@@ -2,12 +2,9 @@
 package review_test
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +16,6 @@ import (
 	"cortex/internal/forge"
 	"cortex/internal/forgetest"
 	"cortex/internal/gittest"
-	"cortex/internal/output"
 	"cortex/internal/review"
 	"cortex/internal/settings"
 )
@@ -55,7 +51,7 @@ func (s *scene) onMain(message string, files map[string]string) string {
 	return commit
 }
 
-// pullMerged merges a commit of someone else, based on main, into origin's dev as cortex merge does.
+// pullMerged merges a commit of someone else, based on main, into origin's dev, with the subject that review looks for.
 func (s *scene) pullMerged(number int, subject string, files map[string]string) string {
 	s.t.Helper()
 	pull := s.repo.CommitOn("main", subject, files, gittest.Contributor)
@@ -77,24 +73,7 @@ func (s *scene) review(answer string, arguments ...string) (string, int) {
 // answering runs cortex review with its answers read from in.
 func (s *scene) answering(in io.Reader, arguments ...string) (string, int) {
 	s.t.Helper()
-	var out bytes.Buffer
-	p := &output.Printer{Out: &out, Err: &out, In: bufio.NewReader(in), Home: os.Getenv("HOME"), Asks: true}
-	code := review.Run(p, arguments)
-	return out.String(), code
-}
-
-// meanwhile is an answer that does something first, as someone would while cortex waits for it.
-type meanwhile struct {
-	first func()
-	io.Reader
-}
-
-func (m *meanwhile) Read(buffer []byte) (int, error) {
-	if m.first != nil {
-		m.first()
-		m.first = nil
-	}
-	return m.Reader.Read(buffer)
+	return gittest.Answer(review.Run, in, arguments...)
 }
 
 // file is a file's content at a revision.
@@ -224,34 +203,7 @@ func (s *scene) interrupt(check string, ready func(text string) bool, signal sys
 	s.t.Helper()
 	s.checking(check)
 	defer s.search(answers("clean-with-nits.json"))
-	temporary, printed := s.t.TempDir(), filepath.Join(s.t.TempDir(), "printed")
-	out, err := os.Create(printed)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	defer out.Close()
-	program := exec.Command(os.Args[0], review.Name)
-	program.Env = append(os.Environ(), "TMPDIR="+temporary)
-	program.Stdout, program.Stderr = out, out
-	// an input that stays open and never answers
-	answers, _ := program.StdinPipe()
-	defer answers.Close()
-	if err := program.Start(); err != nil {
-		s.t.Fatal(err)
-	}
-	read := func() string {
-		text, _ := os.ReadFile(printed)
-		return string(text)
-	}
-	for start := time.Now(); !ready(read()); time.Sleep(20 * time.Millisecond) {
-		if time.Since(start) > 10*time.Second {
-			program.Process.Kill()
-			s.t.Fatalf("it didn't get there:\n%s", read())
-		}
-	}
-	program.Process.Signal(signal)
-	program.Wait()
-	return read(), temporary, program.ProcessState.Sys().(syscall.WaitStatus)
+	return gittest.Interrupt(s.t, ready, signal, review.Name)
 }
 
 func TestReview(t *testing.T) {
@@ -1009,7 +961,7 @@ func TestReview(t *testing.T) {
 			run: func(s *scene) {
 				s.onDev("feat: five days", map[string]string{"forecast.txt": "five days\n"})
 				main := s.repo.Git("rev-parse", "main")
-				answer := &meanwhile{first: func() {
+				answer := &gittest.Meanwhile{First: func() {
 					s.repo.Commit("docs: a note", map[string]string{"note.txt": "a note\n"})
 				}, Reader: strings.NewReader("y\n")}
 				text, code := s.answering(answer)

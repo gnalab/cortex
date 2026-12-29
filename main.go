@@ -21,10 +21,11 @@ var usage = `usage: cortex <command> [<options>]
   save    checks, commits and pushes a memory that has a repo of its own
           --yes       pushes without asking
           --dry-run   lists the git commands, changes nothing
-  merge   merges a branch into dev once the checks pass
+  pr      runs the checks on a branch, pushes it, and opens or updates its pull request
           <branch>    the branch; default: the current one
-          <number>    a pull request on GitHub; always asks
-          --yes       merges a branch without asking
+          <number>    a pull request by someone else; always asks
+          --text      a file with its title and text
+          --yes       doesn't ask; not with a number
           --dry-run   lists the git commands, changes nothing
   review  reviews dev and merges it into main as one commit
           <commit>    only this commit of dev
@@ -60,7 +61,7 @@ func run(arguments []string) int {
 				return hooks.Run(p, arguments[1], arguments[2:])
 			}
 		}
-		p.Error(output.WrongCall(output.Problem("no such command '"+strings.Join(arguments, " ")+"'", "cortex --help")))
+		p.Error(output.WrongCall(output.CommandProblem("no such command '"+strings.Join(arguments, " ")+"'", "cortex --help")))
 		return p.Code()
 	}
 	fmt.Fprintln(os.Stderr, usage)

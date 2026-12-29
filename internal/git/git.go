@@ -3,9 +3,11 @@ package git
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cortex/internal/process"
@@ -77,6 +79,34 @@ func (r *Repo) With(name, value string) *Repo {
 	return &Repo{Top: r.Top, env: process.Set(r.env, name, value)}
 }
 
+// withConfig is the same repo with one more setting of git's, over those of every file. It goes through the environment,
+// after the settings that are there already. https://git-scm.com/docs/git-config#ENVIRONMENT
+func (r *Repo) withConfig(name, value string) *Repo {
+	const count = "GIT_CONFIG_COUNT"
+	number := 0
+	for _, entry := range r.env {
+		if text, found := strings.CutPrefix(entry, count+"="); found {
+			number, _ = strconv.Atoi(text)
+		}
+	}
+	return r.With(count, strconv.Itoa(number+1)).With(fmt.Sprintf("GIT_CONFIG_KEY_%d", number), name).
+		With(fmt.Sprintf("GIT_CONFIG_VALUE_%d", number), value)
+}
+
+// passwordVariable holds the password that WithPassword's helper gives git.
+const passwordVariable = "CORTEX_GIT_PASSWORD"
+
+// passwordHelper gives git the password from the environment, with a user name, since git asks for one.
+// https://git-scm.com/docs/gitcredentials#_custom_helpers
+const passwordHelper = `!f() { test "$1" = get && printf 'username=cortex\npassword=%s\n' "$` + passwordVariable + `"; }; f`
+
+// WithPassword is the same repo whose git signs in over HTTP at origin, a protocol with a host, with the password. No
+// other host gets it, no other helper hears of it, and git asks nobody for another one.
+func (r *Repo) WithPassword(origin, password string) *Repo {
+	return r.withConfig("credential.helper", "").withConfig("credential."+origin+".helper", passwordHelper).
+		With(passwordVariable, password).With("GIT_TERMINAL_PROMPT", "0").With("GIT_ASKPASS", "")
+}
+
 // Git runs git in the repo's top folder and returns its output without the final line break.
 func (r *Repo) Git(arguments ...string) (string, error) {
 	output, err := process.Command{Dir: r.Top, Env: r.env}.Output("git", arguments...)
@@ -105,9 +135,12 @@ func Split(list string) []string {
 
 // Index is the path of the repo's own index, also in a hook whose GIT_INDEX_FILE names another; git would return that.
 func (r *Repo) Index() (string, error) {
-	index, err := process.Command{Dir: r.Top, Env: process.Without(r.env, IndexVariable)}.Output(
-		"git", "rev-parse", "--path-format=absolute", "--git-path", "index")
-	return strings.TrimSpace(index), err
+	return (&Repo{Top: r.Top, env: process.Without(r.env, IndexVariable)}).Path("index")
+}
+
+// Path is where git keeps a file of the repo's git directory, which for a linked worktree is its own.
+func (r *Repo) Path(name string) (string, error) {
+	return r.Git("rev-parse", "--path-format=absolute", "--git-path", name)
 }
 
 // Within tells whether path is the folder top or lies in it, both with their links resolved.
@@ -115,10 +148,16 @@ func Within(path, top string) bool {
 	return path == top || strings.HasPrefix(path, top+string(filepath.Separator))
 }
 
+// Resolved is the hash of the commit a revision names, and whether it names one.
+func (r *Repo) Resolved(revision string) (string, bool) {
+	commit, err := r.Git("rev-parse", "--verify", "--quiet", revision+"^{commit}")
+	return commit, err == nil
+}
+
 // Exists tells whether a revision names a commit.
 func (r *Repo) Exists(revision string) bool {
-	_, err := r.Git("rev-parse", "--verify", "--quiet", revision+"^{commit}")
-	return err == nil
+	_, found := r.Resolved(revision)
+	return found
 }
 
 // CommonDir is the git directory a repo shares with its linked worktrees.
@@ -183,6 +222,13 @@ func (r *Repo) File(revision, path string) ([]byte, bool, error) {
 	return []byte(content), err == nil, err
 }
 
+// Signed tells whether a commit has a signature, whoever made it.
+func (r *Repo) Signed(commit string) (bool, error) {
+	raw, err := r.Git("cat-file", "commit", commit)
+	headers, _, _ := strings.Cut(raw, "\n\n")
+	return strings.Contains(headers, "\ngpgsig"), err
+}
+
 // Shown is a git command as the owner reads it: hashes cut to seven characters, words quoted for the shell.
 func Shown(arguments ...string) string {
 	words := []string{"git"}
@@ -194,6 +240,9 @@ func Shown(arguments ...string) string {
 		}
 		if commit, ref, _ := strings.Cut(rest, ":"); isHash(commit) {
 			argument = force + strings.TrimSuffix(commit[:7]+":"+ref, ":")
+		} else if end := strings.LastIndex(rest, ":") + 1; isHash(rest[end:]) {
+			// the commit that --force-with-lease expects
+			argument = force + rest[:end] + Short(rest[end:])
 		}
 		words = append(words, process.Quote(argument))
 	}

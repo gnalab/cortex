@@ -64,7 +64,7 @@ func (p *Printer) Diff(patch string, binary Binary) []Changed {
 			file.newMode == git.ExecutableMode && file.oldMode != git.ExecutableMode}
 		p.indentedAfter(diff, true, 0, "", "", p.visible(summary), false)
 		if command != "" {
-			p.indented(diff, lineIndent, faint, p.visible(command), false)
+			p.write(diff, false, p.typed(strings.Repeat(" ", lineIndent), command, faint))
 		}
 		number := 0
 		for _, line := range file.lines {

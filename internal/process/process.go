@@ -84,7 +84,12 @@ func (c Command) Shell(line string) (string, int, error) {
 func (c Command) Attached(line, name string, arguments ...string) error {
 	command := c.command("sh", append([]string{"-c", line, name}, arguments...)...)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return run(command)
+	err := run(command)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return &Error{Command: name, Code: exit.ExitCode()}
+	}
+	return err
 }
 
 // run runs the program, and if a signal that interrupts cortex ended it, waits for that signal to end cortex too.

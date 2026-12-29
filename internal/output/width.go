@@ -72,25 +72,29 @@ func wrap(text string, width int, words bool) []string {
 	if !words {
 		return split(text, width)
 	}
-	var parts []string
-	line := ""
+	// a word that is too wide becomes several, so that the last piece shares its line with the next words
+	var pieces []string
 	for _, word := range strings.Split(text, " ") {
+		pieces = append(pieces, split(word, width)...)
+	}
+	return fill(pieces, width)
+}
+
+// fill puts words into lines of at most width columns, a wider one into a line of its own.
+func fill(words []string, width int) []string {
+	parts := words[:1:1]
+	for _, word := range words[1:] {
+		last := &parts[len(parts)-1]
 		switch {
-		case line == "":
-			line = word
-		case measure(line)+1+measure(word) <= width:
-			line += " " + word
+		case *last == "":
+			*last = word
+		case measure(*last)+1+measure(word) <= width:
+			*last += " " + word
 		default:
-			parts = append(parts, line)
-			line = word
-		}
-		for measure(line) > width && !strings.Contains(line, "\x1b") {
-			pieces := split(line, width)
-			parts = append(parts, pieces[0])
-			line = strings.Join(pieces[1:], "")
+			parts = append(parts, word)
 		}
 	}
-	return append(parts, line)
+	return parts
 }
 
 // split cuts text after every width characters; text with an escape stays whole.

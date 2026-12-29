@@ -59,6 +59,10 @@ old mode 100644
 new mode 100755
 `
 
+// moved is an error whose hint is a command wider than 40 columns.
+const moved = "error: main moved on\n" +
+	"hint:  git -C '/home/name/my projects' \\\n       merge origin/main && git -C ~/b \\\n       status\n"
+
 func TestOutput(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -273,7 +277,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 					Stderr: "fatal: '/nonexistent/origin.git' does not appear to be a git repository\r\n" +
 						"fatal: Could not read from remote repository.\n\nPlease make sure\r50 %\x07"})
 				p.Error(UsageError("check takes no arguments", "cortex check"))
-				p.Warning("memory.status_command exited with 1", "forecast-view: 2 issues")
+				p.Warning("signing failed, the commits go out unsigned", "error: no such key")
 			},
 			err: "error: weather is a repository already\nhint:  open it with: cortex open weather\n" +
 				"error: git fetch --quiet origin exited with 128\n" +
@@ -283,7 +287,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  Please make sure\n" +
 				"  50 %\\x07\n" +
 				"error: check takes no arguments\nusage: cortex check\n" +
-				"warning: memory.status_command exited with 1\n  forecast-view: 2 issues\n",
+				"warning: signing failed, the commits go out unsigned\n  error: no such key\n",
 			colorErr: "\x1b[31merror:\x1b[0m weather is a repository already\nhint:  open it with: cortex open weather\n" +
 				"\x1b[31merror:\x1b[0m git fetch --quiet origin exited with 128\n" +
 				"  fatal: '/nonexistent/origin.git' does not appear to be a git repository\n" +
@@ -292,17 +296,21 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  Please make sure\n" +
 				"  50 %\\x07\n" +
 				"\x1b[31merror:\x1b[0m check takes no arguments\nusage: cortex check\n" +
-				"\x1b[33mwarning:\x1b[0m memory.status_command exited with 1\n  forecast-view: 2 issues\n",
+				"\x1b[33mwarning:\x1b[0m signing failed, the commits go out unsigned\n  error: no such key\n",
 			code: 2,
 		},
 		{
-			name:  "no line wider than the terminal: a row, a line and an error wrap with their indentation",
+			name:  "no line wider than the terminal: a row, a line and an error wrap with their indentation, and a command goes on after a backslash, whole words and all",
 			width: 40,
 			print: func(p *Printer, wait func(time.Duration)) {
 				p.Ok("push", "pull request #7 of the branch review/2026-12-28")
 				p.Line("12 files changed, 240 insertions, 31 deletions")
 				p.Raw("0123456789012345678901234567890123456789abc")
-				p.Error(Problem("forecast-view conflicts with dev in src/view.go", "rebase the branch, then run cortex merge again"))
+				p.Command(`git commit --quiet -m 'it'\''s five days' --author "A  Name" /home/name/weather`)
+				p.Command(`echo 'a quoted word that is wider than this whole line' && true`)
+				p.Command(`cat a\ file\ with\ some\ more\ spaces another\ one\\ last`)
+				p.Error(Problem("forecast-view conflicts with dev in src/view.go", "rebase the branch, then run cortex pr again"))
+				p.Error(CommandProblem("main moved on", "git -C '/home/name/my projects' merge origin/main && git -C /home/name/b status"))
 			},
 			plain: `ok      push     pull request #7 of the
                  branch
@@ -313,6 +321,16 @@ run.sh  +0 -0, mode 100644 -> 100755
 
   01234567890123456789012345678901234567
   89abc
+
+  git commit --quiet -m \
+  'it'\''s five days' --author \
+  "A  Name" ~/weather
+  echo \
+  'a quoted word that is wider than this whole line' \
+  && true
+  cat \
+  a\ file\ with\ some\ more\ spaces \
+  another\ one\\ last
 `,
 			color: "\x1b[32mok\x1b[0m      push     pull request #7 of the\n" +
 				"                 branch\n" +
@@ -322,11 +340,21 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  deletions\n" +
 				"\n" +
 				"  \x1b[2m01234567890123456789012345678901234567\x1b[0m\n" +
-				"  \x1b[2m89abc\x1b[0m\n",
+				"  \x1b[2m89abc\x1b[0m\n" +
+				"\n" +
+				"  git commit --quiet -m \\\n" +
+				"  'it'\\''s five days' --author \\\n" +
+				"  \"A  Name\" ~/weather\n" +
+				"  echo \\\n" +
+				"  'a quoted word that is wider than this whole line' \\\n" +
+				"  && true\n" +
+				"  cat \\\n" +
+				"  a\\ file\\ with\\ some\\ more\\ spaces \\\n" +
+				"  another\\ one\\\\ last\n",
 			err: "\nerror: forecast-view conflicts with dev\n       in src/view.go\n" +
-				"hint:  rebase the branch, then run\n       cortex merge again\n",
+				"hint:  rebase the branch, then run\n       cortex pr again\n" + moved,
 			colorErr: "\n\x1b[31merror:\x1b[0m forecast-view conflicts with dev\n       in src/view.go\n" +
-				"hint:  rebase the branch, then run\n       cortex merge again\n",
+				"hint:  rebase the branch, then run\n       cortex pr again\n" + strings.Replace(moved, "error:", "\x1b[31merror:\x1b[0m", 1),
 			code: 1,
 		},
 	}
@@ -336,7 +364,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				var out, errors bytes.Buffer
 				now := time.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC)
 				p := &Printer{Out: &out, Err: &errors, In: bufio.NewReader(strings.NewReader(c.answer)),
-					Terminal: terminal, Width: c.width, Asks: !c.piped, clock: func() time.Time { return now }}
+					Terminal: terminal, Width: c.width, Home: "/home/name", Asks: !c.piped, clock: func() time.Time { return now }}
 				c.print(p, func(span time.Duration) { now = now.Add(span) })
 				want, wantErr := c.plain, c.err
 				if terminal {

@@ -93,10 +93,13 @@ func isGitsOwn(subject string) bool {
 	return false
 }
 
+// Scissors is the line that git cuts a message at, below the text, after what starts a comment.
+const Scissors = " ------------------------ >8 ------------------------"
+
 // stored returns the message as git stores it: cut at the scissors line that -v adds, without comment lines and leading
 // blank lines.
 func stored(message, comment string) []string {
-	scissors := comment + " ------------------------ >8 ------------------------"
+	scissors := comment + Scissors
 	var lines []string
 	for line := range strings.Lines(message) {
 		line = strings.TrimSuffix(line, "\n")

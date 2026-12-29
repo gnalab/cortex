@@ -5,7 +5,6 @@ package review
 import (
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"cortex/internal/hooks"
-	"cortex/internal/process"
+	"cortex/internal/way"
 )
 
 // proposal is what the owner confirms: the title of the commit on main, the issues it closes and the entry.
@@ -180,8 +179,6 @@ const (
 # Lines starting with '#' are ignored; an empty title aborts the review.`
 )
 
-var errStopped = errors.New("aborting due to empty title")
-
 // text is the proposal as the owner edits it, with the problems of the last try on top.
 func (p proposal) text(problems []error) string {
 	var text strings.Builder
@@ -207,7 +204,7 @@ func parse(text string) (proposal, error) {
 		}
 	}
 	if len(lines) == 0 {
-		return p, errStopped
+		return p, way.ErrEmptyTitle
 	}
 	p.title = lines[0]
 	var problem error
@@ -246,12 +243,12 @@ func (r *reviewing) confirm(p proposal) (proposal, error) {
 	if !r.yes && !r.dryRun {
 		var problems []error
 		for {
-			edited, err := r.edit(p.text(problems))
+			edited, err := r.Edit(p.text(problems))
 			if err != nil {
 				return p, err
 			}
 			next, err := parse(edited)
-			if errors.Is(err, errStopped) {
+			if errors.Is(err, way.ErrEmptyTitle) {
 				return p, err
 			}
 			problems = r.problems(next)
@@ -274,29 +271,6 @@ func (r *reviewing) confirm(p proposal) (proposal, error) {
 		}
 	}
 	return p, nil
-}
-
-// edit opens the text in the editor git uses, and returns it as saved.
-func (r *reviewing) edit(text string) (string, error) {
-	file, err := os.CreateTemp("", "cortex-review-*.txt")
-	if err != nil {
-		return "", err
-	}
-	defer process.Temporary(func() { os.Remove(file.Name()) })()
-	if _, err := file.WriteString(text); err != nil {
-		return "", err
-	}
-	file.Close()
-	editor, err := r.Repo.Git("var", "GIT_EDITOR")
-	if err != nil {
-		return "", err
-	}
-	// as git starts it: the editor's command line, with the file as its argument
-	if err := (process.Command{Dir: r.Repo.Top, Env: r.Repo.Env()}).Attached(editor+` "$@"`, editor, file.Name()); err != nil {
-		return "", err
-	}
-	edited, err := os.ReadFile(file.Name())
-	return string(edited), err
 }
 
 // shown is the proposal as the plan shows it: the commit's message, with an empty line between its paragraphs.

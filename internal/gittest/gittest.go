@@ -1,17 +1,17 @@
-// Package gittest makes temporary git repos for tests, with the user's own configuration out of reach, and runs the
-// test binary as cortex where a test needs it as a program of its own.
+// Package gittest makes temporary git repos for tests, with the user's own configuration out of reach, and runs
+// cortex's commands.
 package gittest
 
 import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"cortex/internal/git"
 	"cortex/internal/hooks"
-	"cortex/internal/output"
 	"cortex/internal/settings"
 )
 
@@ -45,18 +45,6 @@ func Isolate(t *testing.T) string {
 	}
 	Run(t, home, "git", "config", "--global", "init.defaultBranch", "main")
 	return home
-}
-
-// Main runs the test binary as a command of cortex when it is started as "<binary> <command> <arguments>", and the
-// tests otherwise.
-func Main(m *testing.M, command string, run func(p *output.Printer, arguments []string) int) {
-	if len(os.Args) > 1 && os.Args[1] == command {
-		p := output.New()
-		// a case answers through a pipe, as a terminal would
-		p.Asks = true
-		os.Exit(run(p, os.Args[2:]))
-	}
-	os.Exit(m.Run())
 }
 
 // Run runs a program in folder and returns its output; the test fails if it exits with an error.
@@ -142,11 +130,11 @@ func (r *Repo) Commit(message string, files map[string]string) {
 	r.Git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", message)
 }
 
-// State is what a run of cortex could change in the repo and in its remote, if one is given: the local branches,
-// HEAD, the index, the work tree and the remote's refs.
+// State is what a run of cortex could change in the repo and in its remote, if one is given: the refs other than the
+// remote-tracking branches, HEAD, the index, the work tree and the remote's refs.
 func (r *Repo) State(remote string) string {
 	r.t.Helper()
-	state := []string{r.Git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"), r.Files()}
+	state := []string{r.Git("for-each-ref", "--format=%(refname) %(objectname)", "--exclude=refs/remotes"), r.Files()}
 	if remote != "" {
 		state = append(state, Run(r.t, remote, "git", "for-each-ref", "--format=%(refname) %(objectname)"))
 	}
@@ -247,6 +235,25 @@ func (r *Repo) OnDev(message string, files map[string]string) string {
 	r.Git("push", "--quiet", "origin", commit+":refs/heads/dev")
 	r.Git("fetch", "--quiet", "origin")
 	return commit
+}
+
+// ContainsWrapped is Contains for an error or a hint with a folder or an address of the test in it, whose length decides
+// where the text wraps: at a space, a command after a backslash, or inside a word.
+func ContainsWrapped(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		var pattern strings.Builder
+		for _, letter := range part {
+			if letter == ' ' {
+				pattern.WriteString(`( |( \\)?\n {7})`)
+			} else {
+				pattern.WriteString(regexp.QuoteMeta(string(letter)) + `(\n {7})?`)
+			}
+		}
+		if !regexp.MustCompile(pattern.String()).MatchString(text) {
+			t.Errorf("no %q in\n%s", part, text)
+		}
+	}
 }
 
 // Contains fails the test for each part that text lacks.
