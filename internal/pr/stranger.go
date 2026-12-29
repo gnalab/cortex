@@ -77,7 +77,7 @@ type theirs struct {
 func (m *proposing) stranger(name string, number int) error {
 	switch {
 	case m.session:
-		return errors.New("cortex pr " + name + " runs on your machine, not in a session")
+		return way.NotInSession("cortex pr " + name)
 	case m.Repo.Exists("refs/heads/" + name):
 		return errors.New(name + " is both a branch and a pull request number")
 	case m.Settings.PR.Others == "":
@@ -117,7 +117,7 @@ func (m *proposing) stranger(name string, number int) error {
 		commands = append(m.mergeShown(pull), m.pushShown(s))
 		commands = append(commands, m.request(s)...)
 	}
-	if !m.Confirm("Run checks and "+m.action(s), way.Plan{Commands: commands}, false, m.dryRun) {
+	if !m.Confirm("Run checks and "+m.action(s), commands, false, m.dryRun) {
 		return nil
 	}
 	s.words = message{title: titled(pull.Title, number)}

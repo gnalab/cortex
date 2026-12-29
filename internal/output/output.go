@@ -330,11 +330,6 @@ func (p *Printer) Text(text string) {
 	p.indented(texts, 0, "", p.visible(text), true)
 }
 
-// Gap is an empty line inside a block.
-func (p *Printer) Gap() {
-	p.write(lines, false, "\n")
-}
-
 // Raw is another program's output, below the line it belongs to, line by line as it wrote them.
 func (p *Printer) Raw(text string) {
 	for _, line := range Lines(text) {
@@ -748,12 +743,6 @@ func (s *Step) Failed(detail string, reasons ...string) {
 	for _, reason := range reasons {
 		s.p.Line(reason)
 	}
-}
-
-// Held ends the step as failed, but leaves the exit code to what follows: a question the owner may answer with yes,
-// or an error.
-func (s *Step) Held(detail string) {
-	s.p.row(failed, s.what, detail, s.end())
 }
 
 // Skipped ends a step that didn't do what it was for, and why.

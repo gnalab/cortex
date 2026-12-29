@@ -4,7 +4,6 @@ package pr
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"cortex/internal/git"
@@ -14,15 +13,11 @@ import (
 
 // count is how many commits tip has that the target branch lacks; none is an error that names what has none.
 func (m *proposing) count(name, tip string) (int, error) {
-	text, err := m.Repo.Git("rev-list", "--count", m.onto+".."+tip)
-	if err != nil {
-		return 0, err
-	}
-	commits, _ := strconv.Atoi(text)
-	if commits == 0 {
+	commits, err := m.Repo.CountCommits(m.onto, tip)
+	if err == nil && commits == 0 {
 		return 0, fmt.Errorf("%s has no commits that %s doesn't have", name, m.target)
 	}
-	return commits, nil
+	return commits, err
 }
 
 // own are the branch's own commits that the target branch lacks, oldest first: the first parents, without those that a
@@ -36,7 +31,7 @@ func (m *proposing) own(tip string) ([]string, error) {
 // checkout. A conflict stops it and names the files. So does a merge in the branch, which is never rebased.
 func (m *proposing) rebased(at *git.Repo, s *sending) (string, error) {
 	name := s.branch
-	if m.includes(s.local, m.onto) {
+	if m.Repo.Includes(s.local, m.onto) {
 		return s.local, nil
 	}
 	if s.asIs {
@@ -98,12 +93,6 @@ func (m *proposing) anewShown(signs bool, branch string) string {
 		rebase = append(rebase, "--force-rebase", "-S")
 	}
 	return git.Shown(append(rebase, m.Name(m.target), branch)...)
-}
-
-// includes tells whether commit has another one in its history, or is it.
-func (m *proposing) includes(commit, other string) bool {
-	_, err := m.Repo.Git("merge-base", "--is-ancestor", other, commit)
-	return err == nil
 }
 
 // isHere tells whether the branch is the one checked out in this folder.

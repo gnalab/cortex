@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	branch   = "feat/forecast-view"
+	branch   = gittest.Branch
 	forecast = "one\ntwo\nthree\n"
 	// checkRuns is a repo.check that tells whether it ran.
 	checkRuns = `check = 'touch "$RAN"'`
@@ -95,10 +95,20 @@ func (s *scene) signing() string {
 	return broken
 }
 
+// hook sets a hook of the repo to a command line.
+func (s *scene) hook(name, command string) {
+	s.t.Helper()
+	path := filepath.Join(s.repo.Top, ".git", "hooks", name)
+	gittest.Write(s.t, path, "#!/bin/sh\n"+command+"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 // onBranch makes the branch from main and commits to it.
 func (s *scene) onBranch() {
 	s.t.Helper()
-	s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "main")
+	s.repo.OnBranch("main")
 	s.repo.Commit("feat(view): show five days\n\n- A forecast for five days.", map[string]string{"forecast.txt": "one\nTWO\nthree\n"})
 	s.repo.Commit("test(view): five days", map[string]string{"view-test.txt": "five\n"})
 }
@@ -106,9 +116,7 @@ func (s *scene) onBranch() {
 // onMain commits files on origin's main, as a merge would.
 func (s *scene) onMain(message string, files map[string]string) {
 	s.t.Helper()
-	main := s.repo.Git("--git-dir="+s.remote, "rev-parse", "main")
-	s.repo.Git("fetch", "--quiet", s.remote, "main")
-	s.repo.Git("push", "--quiet", s.remote, s.repo.CommitOn(main, message, files)+":refs/heads/main")
+	s.repo.OnMain(s.remote, message, files)
 }
 
 // state is everything that must stay as it is until the owner says yes.
@@ -305,6 +313,29 @@ func TestPr(t *testing.T) {
 			},
 		},
 		{
+			name: "what fails after the push: the forge refuses the pull request, or git refuses to move the branch, whose files go back",
+			run: func(s *scene) {
+				s.onBranch()
+				s.forgejo.OpenFails = true
+				text, code := s.run("", "--yes")
+				gittest.Contains(s.t, text, "ok      push     "+branch+", not signed\n\nerror: POST /repos/owner/weather/pulls returned 422: not this one\n")
+				if code != 1 {
+					s.t.Errorf("exit %d:\n%s", code, text)
+				}
+				s.forgejo.OpenFails = false
+				s.succeeds("y\n", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
+
+				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.hook("reference-transaction", "! grep -q refs/heads/"+branch)
+				files := s.repo.Files()
+				text, code = s.run("", "--yes")
+				gittest.Contains(s.t, text, "error: git update-ref refs/heads/"+branch+" ")
+				if after := s.repo.Files(); code != 1 || after != files {
+					s.t.Errorf("exit %d, or the files are\n%s\nand were\n%s\n%s", code, after, files, text)
+				}
+			},
+		},
+		{
 			name: "signing that fails is shown before the question, and the commits go out unsigned",
 			run: func(s *scene) {
 				s.onBranch()
@@ -330,7 +361,7 @@ func TestPr(t *testing.T) {
 			name: "a branch with a merge goes out as it is, and replaces nothing on the forge",
 			run: func(s *scene) {
 				theirs := s.repo.CommitOn("main", "feat: theirs", map[string]string{"theirs.txt": "theirs\n"}, gittest.Contributor)
-				s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "main")
+				s.repo.OnBranch("main")
 				s.repo.Commit("feat(view): show five days", map[string]string{"view.txt": "five\n"})
 				s.repo.Git("merge", "--quiet", "--no-commit", "--no-ff", theirs)
 				s.repo.Commit("Merge theirs", map[string]string{"fix.txt": "fixed in the merge\n"})
@@ -400,11 +431,7 @@ func TestPr(t *testing.T) {
 			run: func(s *scene) {
 				s.onBranch()
 				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
-				hook := filepath.Join(s.repo.Top, ".git", "hooks", "pre-rebase")
-				gittest.Write(s.t, hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n")
-				if err := os.Chmod(hook, 0o755); err != nil {
-					s.t.Fatal(err)
-				}
+				s.hook("pre-rebase", "echo 'not today' >&2; false")
 				text := s.refuses(1, "", []string{"--yes"}, "error: git rebase origin/main exited with ", "\n  not today\n")
 				s.lacks(text, "conflicts")
 			},
@@ -567,7 +594,7 @@ func TestPr(t *testing.T) {
 				s.lacks(text, "weather  ")
 				s.repo.Git("switch", "--quiet", "main")
 				s.repo.Git("branch", "-D", branch)
-				s.repo.Git("switch", "--quiet", "--no-track", "-c", branch, "origin/main")
+				s.repo.OnBranch("origin/main")
 				s.repo.Commit("feat: a sixth day", map[string]string{"sixth.txt": "six\n"})
 				s.repo.Git("push", "--quiet", fork, "HEAD:refs/heads/"+branch)
 				s.forgejo.Propose("stranger:"+branch, "main", "Mine")

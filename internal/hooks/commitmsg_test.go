@@ -27,6 +27,7 @@ func TestCommitMessage(t *testing.T) {
 		{name: "72 characters", message: long[:72]},
 		{name: "too long", message: long, refused: true, output: "the subject has 73 characters, at most 72 fit"},
 		{name: "the wrong form", message: "Added the forecast", refused: true, output: `the subject "Added the forecast" isn't type(scope): text`},
+		{name: "a second space", message: "feat:  five days", refused: true, output: "isn't type(scope): text"},
 		{name: "a merge", message: "Merge branch 'forecast-view' into dev"},
 		{name: "a revert", message: "Revert \"feat: show five days\""},
 		{name: "a reapply", message: "Reapply \"feat: show five days\""},

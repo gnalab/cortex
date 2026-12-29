@@ -7,12 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 
 	"cortex/internal/forge"
 	"cortex/internal/git"
-	"cortex/internal/hooks"
 	"cortex/internal/output"
 	"cortex/internal/settings"
 	"cortex/internal/way"
@@ -79,7 +77,7 @@ func Run(p *output.Printer, arguments []string) int {
 		p.Error(err)
 		return p.Code()
 	}
-	m := &proposing{Way: w, yes: *yes, dryRun: *dryRun, session: os.Getenv(hooks.ProjectVariable) != ""}
+	m := &proposing{Way: w, yes: *yes, dryRun: *dryRun, session: way.InSession()}
 	m.signs = !m.session && w.Signs()
 	if isNumber {
 		err = m.stranger(name, number)
@@ -125,11 +123,10 @@ type sending struct {
 // branch brings a branch up to date, checks it, pushes it and opens or updates its pull request.
 func (m *proposing) branch(name, file string) error {
 	if name == "" {
-		current, found := m.Repo.CheckedOut()
-		if !found {
-			return output.UsageError("not on a branch", usage)
+		var err error
+		if name, err = m.Current(usage); err != nil {
+			return err
 		}
-		name = current
 	}
 	tip, found := m.Repo.Resolved("refs/heads/" + name)
 	if !found {
@@ -255,7 +252,7 @@ func (m *proposing) propose(s *sending) error {
 		}
 		commands = append(commands, m.request(s)...)
 	}
-	if !m.Confirm(capitalized(m.action(s)), way.Plan{Commands: commands}, m.yes || m.session, m.dryRun) {
+	if !m.Confirm(capitalized(m.action(s)), commands, m.yes || m.session, m.dryRun) {
 		return nil
 	}
 	return m.send(s)

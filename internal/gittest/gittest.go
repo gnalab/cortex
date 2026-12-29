@@ -154,15 +154,15 @@ func (r *Repo) Files() string {
 	}, "\n")
 }
 
-// WithOrigin makes a repo with a first commit of files on main, and a bare origin that has it as main and dev; it
-// returns the repo and the origin's path.
+// WithOrigin makes a repo with a first commit of files on main, and a bare origin that has it as main; it returns
+// the repo and the origin's path.
 func WithOrigin(t *testing.T, name string, files map[string]string) (*Repo, string) {
 	t.Helper()
 	remote := Bare(t)
 	repo := New(t, name)
 	repo.Git("remote", "add", "origin", remote)
 	repo.Commit("chore: start", files)
-	repo.Git("push", "--quiet", "origin", "main", "main:dev")
+	repo.Git("push", "--quiet", "origin", "main")
 	repo.Git("fetch", "--quiet", "origin")
 	return repo, remote
 }
@@ -227,13 +227,21 @@ func (r *Repo) CommitOn(revision, message string, files map[string]string, autho
 	return commit
 }
 
-// OnDev commits files on origin's dev, as a merge would, and fetches it; it returns the commit.
-func (r *Repo) OnDev(message string, files map[string]string) string {
+// Branch is the branch that OnBranch makes.
+const Branch = "feat/forecast-view"
+
+// OnBranch makes Branch from a revision, without an upstream, and switches to it.
+func (r *Repo) OnBranch(from string) {
 	r.t.Helper()
-	r.Git("fetch", "--quiet", "origin")
-	commit := r.CommitOn("origin/dev", message, files)
-	r.Git("push", "--quiet", "origin", commit+":refs/heads/dev")
-	r.Git("fetch", "--quiet", "origin")
+	r.Git("switch", "--quiet", "--no-track", "-c", Branch, from)
+}
+
+// OnMain commits files on the remote's main, as a merge would, without a word to the repo's remote-tracking branches; it
+// returns the commit.
+func (r *Repo) OnMain(remote, message string, files map[string]string) string {
+	r.t.Helper()
+	commit := r.CommitOn(Run(r.t, remote, "git", "rev-parse", "main"), message, files)
+	r.Git("push", "--quiet", remote, commit+":refs/heads/main")
 	return commit
 }
 

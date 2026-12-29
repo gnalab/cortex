@@ -16,25 +16,10 @@ import (
 const subjectLength = 72
 
 var (
-	form = regexp.MustCompile(`^([a-z]+)(\([^()\s]+\))?(!)?: (\S.*)$`)
+	form = regexp.MustCompile(`^[a-z]+(\([^()\s]+\))?!?: \S`)
 	// the messages git writes itself for a merge, a revert, a reapply and the three kinds of autosquash
 	gitsOwn = []string{"Merge ", "Revert \"", "Reapply \"", "fixup! ", "squash! ", "amend! "}
 )
-
-// Subject is a subject in the form type(scope)!: text, in the parts that a proposal of cortex review uses.
-type Subject struct {
-	Kind, Text string
-	Breaking   bool
-}
-
-// ParseSubject takes a subject apart, if it has the form.
-func ParseSubject(subject string) (Subject, bool) {
-	match := form.FindStringSubmatch(subject)
-	if match == nil {
-		return Subject{}, false
-	}
-	return Subject{Kind: match[1], Breaking: match[3] == "!", Text: match[4]}, true
-}
 
 func commitMessage(p *output.Printer, file string) int {
 	repo, err := git.Here()
@@ -66,7 +51,7 @@ func MessageProblems(found settings.Settings, lines []string) []error {
 		subject = lines[0]
 	}
 	if found.Commit.Form && !isGitsOwn(subject) {
-		if _, ok := ParseSubject(subject); !ok {
+		if !form.MatchString(subject) {
 			problems = append(problems, fmt.Errorf("the subject %q isn't type(scope): text", subject))
 		} else if length := utf8.RuneCountInString(subject); length > subjectLength {
 			problems = append(problems, fmt.Errorf("the subject has %d characters, at most %d fit", length,

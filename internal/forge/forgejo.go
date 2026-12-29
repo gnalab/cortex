@@ -1,5 +1,4 @@
-// The Forgejo that takes the pull requests: find, open and update one, have it merged once the check is green, and read
-// its state. https://forgejo.org/docs/latest/user/api-usage/
+// The Forgejo that takes the pull requests: find, open and update one. https://forgejo.org/docs/latest/user/api-usage/
 package forge
 
 import (
@@ -11,17 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"cortex/internal/git"
 )
-
-// Wait is how long cortex waits for the merge, how often it looks, and how long a green check may stand without the
-// merge before cortex merges itself; a test shortens them.
-var Wait = struct{ Limit, Poll, Grace time.Duration }{30 * time.Minute, 5 * time.Second, 10 * time.Second}
-
-// fastForward is the only way of merging that keeps the commit cortex made.
-const fastForward = "fast-forward-only"
 
 // Token is a key for the forge, and the setting that names its file, which errors name instead of the key.
 type Token struct{ key, setting string }
@@ -41,7 +32,7 @@ func (t Token) SignedIn(repo *git.Repo, address string) *git.Repo {
 	return repo.WithPassword(Origin(address), t.key)
 }
 
-// Forgejo is one repo on the Forgejo, with the token that may open and merge its pull requests.
+// Forgejo is one repo on the Forgejo, with the token that may open its pull requests.
 type Forgejo struct {
 	client
 	// address is the forge's.
@@ -51,14 +42,13 @@ type Forgejo struct {
 	name string
 }
 
-// Pull is a pull request on the Forgejo, as far as cortex needs it.
+// Pull is a pull request on the Forgejo, as far as cortex and its tests need it.
 type Pull struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
 	Body   string `json:"body"`
 	URL    string `json:"html_url"`
 	State  string `json:"state"`
-	Merged bool   `json:"merged"`
 	Head   struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
@@ -77,30 +67,6 @@ type Repo struct {
 	Permissions struct {
 		Admin bool `json:"admin"`
 	} `json:"permissions"`
-}
-
-// Status is the combined state of a commit's checks: pending, success, error or failure.
-type Status struct {
-	State    string  `json:"state"`
-	Statuses []Check `json:"statuses"`
-}
-
-// Check is the state of one check of a commit, what the forge says about it, and where its run is.
-type Check struct {
-	Context     string `json:"context"`
-	Status      string `json:"status"`
-	Description string `json:"description"`
-	TargetURL   string `json:"target_url"`
-}
-
-// Cancelled is the description of a job that was canceled, by hand or because no runner took it in time; its state is
-// failure, as that of a step that fails, whose description is another.
-// https://codeberg.org/forgejo/forgejo/src/branch/forgejo/services/actions/commit_status.go
-const Cancelled = "Has been cancelled"
-
-// Faulty tells whether the check failed in what it checked, rather than being canceled or ending in an error of the forge.
-func (c Check) Faulty() bool {
-	return c.Status == "failure" && c.Description != Cancelled
 }
 
 // NewForgejo is the repo of owner on the Forgejo at address, with a token.
@@ -165,11 +131,6 @@ func Pulls(number ...int) string {
 	return fmt.Sprintf("/pulls/%d", number[0])
 }
 
-// MergePath is the path that merges a pull request.
-func MergePath(number int) string {
-	return Pulls(number) + "/merge"
-}
-
 // OpenPulls are the open pull requests into base from a branch of the repo from, given as owner/repo; one from
 // another repo may have a branch of the same name.
 func (f *Forgejo) OpenPulls(base, from string) ([]Pull, error) {
@@ -209,35 +170,7 @@ func (f *Forgejo) Open(head, base, title, body string) (Pull, error) {
 	return pull, err
 }
 
-// Read is a pull request's current state.
-func (f *Forgejo) Read(number int) (Pull, error) {
-	var pull Pull
-	err := f.request(http.MethodGet, Pulls(number), nil, &pull)
-	return pull, err
-}
-
-// Merge merges a pull request fast-forward only and deletes its branch; with whenGreen, the Forgejo only schedules it
-// for a success status that comes after.
-func (f *Forgejo) Merge(number int, head string, whenGreen bool) error {
-	return f.request(http.MethodPost, MergePath(number), map[string]any{
-		"Do": fastForward, "merge_when_checks_succeed": whenGreen, "delete_branch_after_merge": true,
-		"head_commit_id": head,
-	}, nil)
-}
-
 // Edit gives a pull request another title and text.
 func (f *Forgejo) Edit(number int, title, body string) error {
 	return f.request(http.MethodPatch, Pulls(number), map[string]string{"title": title, "body": body}, nil)
-}
-
-// Close closes a pull request without merging it.
-func (f *Forgejo) Close(number int) error {
-	return f.request(http.MethodPatch, Pulls(number), map[string]string{"state": "closed"}, nil)
-}
-
-// Status is the combined state of a commit's checks.
-func (f *Forgejo) Status(commit string) (Status, error) {
-	var status Status
-	err := f.request(http.MethodGet, "/commits/"+commit+"/status", nil, &status)
-	return status, err
 }

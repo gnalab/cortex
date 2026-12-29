@@ -78,52 +78,64 @@ func TestOutput(t *testing.T) {
 		code                        int
 	}{
 		{
-			name:   "the owner's example of a review: issues listed, the second column cut, and merged anyway",
-			answer: "y\n",
+			name: "the owner's example of a review: the time at the end of its row, the issues listed, the second column cut",
 			print: func(p *Printer, wait func(time.Duration)) {
-				p.Head("weather", "dev -> main, 7 commits")
-				step := p.Start("checks", "")
-				wait(12 * time.Second)
-				step.Ok("7 passed")
-				step = p.Start("review", "")
+				p.Head("weather", "v0.1.0 .. main, 6 commits")
+				step := p.Start("review", "medium")
 				wait(112 * time.Second)
-				step.Held("2 issues")
+				step.Failed("2 issues")
 				p.Pairs([][2]string{{"src/client.go:88", "the time limit is never applied"},
 					{"src/view.go:31", "crashes when the forecast is empty, and also when it has more days than the view " +
 						"has room for"}})
 				p.Text("Details in .claude/exchange/review-findings.md")
-				if p.Ask("Merge into main anyway") {
-					p.Ok("commit", "main is now at 3c1f2a9")
-				}
 			},
-			plain: `weather  dev -> main, 7 commits
+			plain: `weather  v0.1.0 .. main, 6 commits
 
-ok      checks   7 passed                             12 s
 failed  review   2 issues                       1 min 52 s
 
   src/client.go:88   the time limit is never applied
   src/view.go:31     crashes when the forecast is empty, and also when it has more days than the...
 
 Details in .claude/exchange/review-findings.md
-
-Merge into main anyway? [y/N] 
-ok      commit   main is now at 3c1f2a9
 `,
-			color: "\x1b[1mweather\x1b[0m  dev -> main, 7 commits\n" +
+			color: "\x1b[1mweather\x1b[0m  v0.1.0 .. main, 6 commits\n" +
 				"\n" +
-				"\x1b[33m...\x1b[0m     checks                                         0 s\r\x1b[2K" +
-				"\x1b[32mok\x1b[0m      checks   7 passed                             12 s\n" +
-				"\x1b[33m...\x1b[0m     review                                         0 s\r\x1b[2K" +
+				"\x1b[33m...\x1b[0m     review   medium                                0 s\r\x1b[2K" +
 				"\x1b[31mfailed\x1b[0m  review   2 issues                       1 min 52 s\n" +
 				"\n" +
 				"  src/client.go:88   the time limit is never applied\n" +
 				"  src/view.go:31     crashes when the forecast is empty, and also when it has more days than the...\n" +
 				"\n" +
-				"Details in .claude/exchange/review-findings.md\n" +
+				"Details in .claude/exchange/review-findings.md\n",
+			code: 1,
+		},
+		{
+			name:   "a yes goes on",
+			answer: "y\n",
+			print: func(p *Printer, wait func(time.Duration)) {
+				p.Head("weather", "feat/forecast-view -> main, 1 commit")
+				step := p.Start("checks", "")
+				wait(12 * time.Second)
+				step.Ok("7 passed")
+				if p.Ask("Open a pull request into main") {
+					p.Ok("push", "feat/forecast-view, signed")
+				}
+			},
+			plain: `weather  feat/forecast-view -> main, 1 commit
+
+ok      checks   7 passed                             12 s
+
+Open a pull request into main? [y/N] 
+ok      push     feat/forecast-view, signed
+`,
+			color: "\x1b[1mweather\x1b[0m  feat/forecast-view -> main, 1 commit\n" +
+				"\n" +
+				"\x1b[33m...\x1b[0m     checks                                         0 s\r\x1b[2K" +
+				"\x1b[32mok\x1b[0m      checks   7 passed                             12 s\n" +
 				"\n" +
 				// the owner's Enter ends the question's line, so one line end makes the empty line
-				"\x1b[34mMerge into main anyway? [y/N]\x1b[0m \n" +
-				"\x1b[32mok\x1b[0m      commit   main is now at 3c1f2a9\n",
+				"\x1b[34mOpen a pull request into main? [y/N]\x1b[0m \n" +
+				"\x1b[32mok\x1b[0m      push     feat/forecast-view, signed\n",
 		},
 		{
 			name: "a failed check named below its row, a program's output, a link",

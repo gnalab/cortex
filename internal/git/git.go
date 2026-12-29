@@ -160,6 +160,21 @@ func (r *Repo) Exists(revision string) bool {
 	return found
 }
 
+// Includes tells whether commit has another one in its history, or is it.
+func (r *Repo) Includes(commit, other string) bool {
+	_, err := r.Git("merge-base", "--is-ancestor", other, commit)
+	return err == nil
+}
+
+// CountCommits is how many commits to has that from lacks.
+func (r *Repo) CountCommits(from, to string) (int, error) {
+	text, err := r.Git("rev-list", "--count", from+".."+to)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(text)
+}
+
 // CommonDir is the git directory a repo shares with its linked worktrees.
 func (r *Repo) CommonDir() (string, error) {
 	return commonDir(process.Command{Dir: r.Top, Env: r.env})
@@ -233,16 +248,12 @@ func (r *Repo) Signed(commit string) (bool, error) {
 func Shown(arguments ...string) string {
 	words := []string{"git"}
 	for _, argument := range arguments {
-		// a refspec starts with the commit it pushes, after a + if it replaces what is there
-		force, rest := "", argument
-		if strings.HasPrefix(rest, "+") {
-			force, rest = "+", rest[1:]
-		}
-		if commit, ref, _ := strings.Cut(rest, ":"); isHash(commit) {
-			argument = force + strings.TrimSuffix(commit[:7]+":"+ref, ":")
-		} else if end := strings.LastIndex(rest, ":") + 1; isHash(rest[end:]) {
+		if commit, ref, _ := strings.Cut(argument, ":"); isHash(commit) {
+			// a refspec starts with the commit it pushes
+			argument = strings.TrimSuffix(Short(commit)+":"+ref, ":")
+		} else if end := strings.LastIndex(argument, ":") + 1; isHash(argument[end:]) {
 			// the commit that --force-with-lease expects
-			argument = force + rest[:end] + Short(rest[end:])
+			argument = argument[:end] + Short(argument[end:])
 		}
 		words = append(words, process.Quote(argument))
 	}

@@ -2,7 +2,6 @@
 package hooks
 
 import (
-	"errors"
 	"fmt"
 	"unicode"
 )
@@ -31,12 +30,4 @@ func special(line string) string {
 		}
 	}
 	return ""
-}
-
-// PlainProblem is a line of text that commit.plain refuses, named by what it is, or nil.
-func PlainProblem(what, line string) error {
-	if problem := special(line); problem != "" {
-		return errors.New(what + ": " + problem)
-	}
-	return nil
 }

@@ -27,8 +27,9 @@ type place struct {
 
 // connect finds the forge, the places and the target branch, and fetches the remote's branches.
 func (m *proposing) connect() error {
-	if !m.Remote {
-		return errors.New("remote '" + way.Remote + "' not found")
+	origin, err := m.Origin()
+	if err != nil {
+		return err
 	}
 	file, setting := m.Settings.Forge.TokenFile, settings.ForgeToken
 	if m.session {
@@ -39,10 +40,6 @@ func (m *proposing) connect() error {
 	}
 	m.from = place{git: m.Repo, at: way.Remote, name: way.Remote}
 	m.to = m.from
-	origin, err := m.Repo.Git("remote", "get-url", way.Remote)
-	if err != nil {
-		return err
-	}
 	address := m.Settings.Forge.URL
 	owner, repo, there := forge.Locate(address, origin)
 	switch {
@@ -71,7 +68,8 @@ func (m *proposing) connect() error {
 		}
 		return errors.New(m.noForge + ", and session.fork needs the forge")
 	}
-	return m.fetch()
+	m.target, m.onto, err = m.Target(m.from.git, m.from.at)
+	return err
 }
 
 // signIn has a session reach the forge over HTTPS with its own key, and push into the fork of the key's account if
@@ -91,36 +89,6 @@ func (m *proposing) signIn(signedIn *git.Repo) error {
 		return errors.New("this session's account has no fork of " + name)
 	}
 	m.to = place{git: signedIn, at: m.forgejo.Address(fork), name: fork, repo: fork}
-	return nil
-}
-
-// fetch brings the remote-tracking branches up to date, and finds the remote's default branch.
-func (m *proposing) fetch() error {
-	if m.from.at == way.Remote {
-		if err := m.Fetch(); err != nil {
-			return err
-		}
-	} else if _, err := m.from.git.Git("fetch", "--quiet", "--prune", "--no-tags", m.from.at,
-		"+refs/heads/*:"+m.Ref("*")); err != nil {
-		return err
-	}
-	refs, err := m.from.git.Git("ls-remote", "--symref", m.from.at, "HEAD")
-	if err != nil {
-		return err
-	}
-	for line := range strings.Lines(refs) {
-		if branch, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok && strings.HasSuffix(branch, "\tHEAD\n") {
-			m.target = strings.TrimSuffix(branch, "\tHEAD\n")
-		}
-	}
-	if m.target == "" {
-		return errors.New(way.Remote + " has no default branch")
-	}
-	onto, found := m.Repo.Resolved(m.Ref(m.target))
-	if !found {
-		return errors.New(m.Name(m.target) + " not found")
-	}
-	m.onto = onto
 	return nil
 }
 
@@ -186,7 +154,7 @@ func (m *proposing) replaceable(s *sending, number int) error {
 		return nil
 	}
 	hint := git.Shown("switch", s.branch) + " && " + git.Shown("pull", "--ff-only")
-	if !m.includes(s.there, s.theirs) {
+	if !m.Repo.Includes(s.there, s.theirs) {
 		hint += " && " + git.Shown("merge", s.theirs)
 	}
 	return output.CommandProblem(fmt.Sprintf("%s has commits that cortex pr %d would remove", s.branch, number), hint)

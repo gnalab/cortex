@@ -1,4 +1,4 @@
-// Package way holds the git steps that cortex pr and cortex review share on the way from a branch to main.
+// Package way holds a repo with its remote for cortex pr and cortex review, and the git steps that bring a branch there.
 package way
 
 import (
@@ -8,13 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"cortex/internal/check"
 	"cortex/internal/git"
+	"cortex/internal/hooks"
 	"cortex/internal/memory"
 	"cortex/internal/output"
 	"cortex/internal/process"
@@ -24,21 +23,15 @@ import (
 // Remote is the remote that the repo's branches are pushed to.
 const Remote = "origin"
 
-// The names of the steps that pr, review and save share, as their rows name them.
-const (
-	PushStep   = "push"
-	MergeStep  = "merge"
-	DeleteStep = "delete"
-)
+// PushStep is the name of the step that pr and save share, as their rows name it.
+const PushStep = "push"
 
-// Way is a repo on its way to main: its settings, its memory, and whether it has a remote.
+// Way is a repo on its way to its remote, with its settings and its memory.
 type Way struct {
 	P        *output.Printer
 	Repo     *git.Repo
 	Settings settings.Settings
 	Memory   memory.Memory
-	// Remote tells whether the repo has the remote origin; without it, dev and main are the local branches.
-	Remote bool
 }
 
 // Open is the way of the repo in the current folder.
@@ -51,49 +44,75 @@ func Open(p *output.Printer) (*Way, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = repo.Git("config", "--get", "remote."+Remote+".url")
-	return &Way{P: p, Repo: repo, Settings: found, Memory: memory, Remote: err == nil}, nil
+	return &Way{P: p, Repo: repo, Settings: found, Memory: memory}, nil
 }
 
-// Fetch brings the remote's branches up to date; it changes nothing but the remote-tracking refs.
-func (w *Way) Fetch() error {
-	if !w.Remote {
-		return nil
+// Origin is the address of the remote.
+func (w *Way) Origin() (string, error) {
+	address, err := w.Repo.Git("remote", "get-url", Remote)
+	if err != nil {
+		return "", errors.New("remote '" + Remote + "' not found")
 	}
+	return address, nil
+}
+
+// Target brings the remote-tracking branches up to date, and returns the remote's default branch and the commit it has.
+// The remote is reached as from and at: the repo here, signed in if that needs it, and the remote's name or its address.
+func (w *Way) Target(from *git.Repo, at string) (branch, commit string, err error) {
 	// branches the forge deleted, such as a merged pull request's, go from the remote-tracking refs too
-	_, err := w.Repo.Git("fetch", "--quiet", "--prune", Remote)
-	return err
-}
-
-// Ref is the ref a branch has as last pushed, or the local branch without a remote.
-func (w *Way) Ref(branch string) string {
-	if w.Remote {
-		return "refs/remotes/" + Remote + "/" + branch
+	fetch := []string{"fetch", "--quiet", "--prune", at}
+	if at != Remote {
+		fetch = []string{"fetch", "--quiet", "--prune", "--no-tags", at, "+refs/heads/*:" + w.Ref("*")}
 	}
-	return "refs/heads/" + branch
-}
-
-// Name is a ref as the owner would type it.
-func (w *Way) Name(branch string) string {
-	if w.Remote {
-		return Remote + "/" + branch
+	if _, err := from.Git(fetch...); err != nil {
+		return "", "", err
 	}
-	return branch
-}
-
-// Commit returns the commit a branch has as last pushed, or an error that names it.
-func (w *Way) Commit(branch string) (string, error) {
+	refs, err := from.Git("ls-remote", "--symref", at, "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	for line := range strings.Lines(refs) {
+		if name, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok && strings.HasSuffix(name, "\tHEAD\n") {
+			branch = strings.TrimSuffix(name, "\tHEAD\n")
+		}
+	}
+	if branch == "" {
+		return "", "", errors.New(Remote + " has no default branch")
+	}
 	commit, found := w.Repo.Resolved(w.Ref(branch))
 	if !found {
-		return "", w.Missing(w.Name(branch))
+		return "", "", errors.New(w.Name(branch) + " not found")
 	}
-	return commit, nil
+	return branch, commit, nil
 }
 
-// Missing is the error for a branch that cortex needs and doesn't find, named as given.
-func (w *Way) Missing(name string) error {
-	return output.Problem(name+" not found", "cortex needs the branches "+w.Settings.Branches.Dev+" and "+
-		w.Settings.Branches.Main)
+// Current is the branch checked out; without one, the call lacks a name, and the error shows its usage.
+func (w *Way) Current(usage string) (string, error) {
+	branch, found := w.Repo.CheckedOut()
+	if !found {
+		return "", output.UsageError("not on a branch", usage)
+	}
+	return branch, nil
+}
+
+// InSession tells whether cortex runs in a session.
+func InSession() bool {
+	return os.Getenv(hooks.ProjectVariable) != ""
+}
+
+// NotInSession is the error of a call that only works outside a session, named as it is typed.
+func NotInSession(call string) error {
+	return errors.New(call + " runs on your machine, not in a session")
+}
+
+// Ref is the remote-tracking ref of a branch.
+func (w *Way) Ref(branch string) string {
+	return "refs/remotes/" + Remote + "/" + branch
+}
+
+// Name is that ref as the owner would type it.
+func (w *Way) Name(branch string) string {
+	return Remote + "/" + branch
 }
 
 // Worktree checks out a commit in a temporary folder of its own, and returns it with the function that removes it.
@@ -226,26 +245,13 @@ func (w *Way) Edit(text string) (string, error) {
 	return string(edited), err
 }
 
-// Plan is what will happen: what it is about, with an empty line where a gap goes, and the commands and requests
-// that do it, which only a dry run lists.
-type Plan struct {
-	Lines, Commands []string
-}
-
-// Confirm shows the plan and asks the question, which names the action; with yes it doesn't ask, and a dry run lists
-// the commands instead.
-func (w *Way) Confirm(question string, plan Plan, yes, dryRun bool) bool {
-	for _, line := range plan.Lines {
-		if line == "" {
-			w.P.Gap()
-		} else {
-			w.P.Line(line)
-		}
-	}
+// Confirm asks the question, which names the action; with yes it doesn't ask, and a dry run lists the commands and
+// requests instead.
+func (w *Way) Confirm(question string, commands []string, yes, dryRun bool) bool {
 	if !dryRun {
 		return yes || w.P.Ask(question)
 	}
-	for _, command := range plan.Commands {
+	for _, command := range commands {
 		w.P.Command(command)
 	}
 	return false
@@ -449,15 +455,6 @@ func same(at *git.Repo, commit, path string) bool {
 	return err == nil && here == there
 }
 
-// Commands are the git commands that move the branch, as shown.
-func (f *Follow) Commands() []string {
-	var commands []string
-	if f.worktree != "" {
-		commands = append(commands, git.Shown("-C", f.worktree, "read-tree", "-m", "-u", f.old, f.new))
-	}
-	return append(commands, git.Shown("update-ref", "refs/heads/"+f.branch, f.new))
-}
-
 // Run moves the branch, and the files of the worktree that has it checked out; if the branch moved meanwhile, the
 // files go back, so that they, the index and the branch agree.
 func (f *Follow) Run() error {
@@ -493,16 +490,4 @@ func Parse(options *flag.FlagSet, arguments []string) ([]string, error) {
 		rest = append(rest, options.Arg(0))
 		arguments = options.Args()[1:]
 	}
-}
-
-var pullMerge = regexp.MustCompile(`^Merge pull request #(\d+) from [^/\s]+/\S+$`)
-
-// PullMerged is the number of the pull request that a merge took in, read from the subject that git gives it.
-func PullMerged(subject string) (int, bool) {
-	match := pullMerge.FindStringSubmatch(subject)
-	if match == nil {
-		return 0, false
-	}
-	number, _ := strconv.Atoi(match[1])
-	return number, true
 }

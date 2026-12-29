@@ -1,4 +1,5 @@
 { motd: ${HOME} is set }
+{"type":"result","result":"[]"}
 {"is_error":false,"duration_api_ms":0,"num_turns":0,"permission_denials":[],"subtype":"success","result":"The change replaces max() with a loop. An answer without findings is written as\n\n```json\n[]\n```\n\nHere is what this one found:\n\n```json\n[\n  {\n    \"file\": \"stats.py\",\n    \"line\": 5,\n    \"summary\": \"largest() returns 0 instead of the real maximum when every value is negative. The old code is quoted as ```python\\\\nbest = max(values)\\\\n``` and an empty review would be ```json [] ```, which this is not. Fix: start from values[0].\",\n    \"failure_scenario\": \"largest([-5, -2, -9]) returns 0, but the maximum is -2.\",\n    \"severity\": \"important\"\n  }\n]\n```","type":"result","duration_ms":9064}
 }
 Connection closed by {remote}.

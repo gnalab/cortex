@@ -27,11 +27,10 @@ var usage = `usage: cortex <command> [<options>]
           --text      a file with its title and text
           --yes       doesn't ask; not with a number
           --dry-run   lists the git commands, changes nothing
-  review  reviews dev and merges it into main as one commit
-          <commit>    only this commit of dev
-          --yes       merges without asking, with the proposed message; never with issues
-          --dry-run   fetches, runs the checks, lists the git commands
-          --depth     how thorough the review is: ` + strings.Join(settings.Depths, ", ")
+  review  has Claude review the current branch, or everything since a tag or commit
+          <since>     the tag or commit
+          --depth     how thorough the review is: ` + strings.Join(settings.Depths, ", ") + `
+          --dry-run   shows the command, reviews nothing`
 
 func main() {
 	os.Exit(run(os.Args[1:]))

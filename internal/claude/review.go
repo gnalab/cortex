@@ -94,9 +94,11 @@ func (f Finding) Place() string {
 // https://code.claude.com/docs/en/permissions#read-only-commands
 // It takes no redirect of its input: a sandbox that wants a terminal refuses one, so whoever runs it gives it an
 // empty one.
+// An empty list means no issues, so for a range that can't be read the prompt asks for an answer without a list.
 func ReviewLine(depth, from, to string) string {
 	words := []string{
-		"claude", "-p", fmt.Sprintf("/code-review %s %s..%s -- ':(exclude)%s'", depth, from, to, strings.TrimSuffix(vendored, "/")),
+		"claude", "-p", fmt.Sprintf("/code-review %s %s..%s -- ':(exclude)%s' (if this range cannot be read, say so and answer without a list)",
+			depth, from, to, strings.TrimSuffix(vendored, "/")),
 		"--output-format", "json", "--no-session-persistence", "--permission-mode", "dontAsk",
 		"--allowedTools", "Read Grep Glob", "--setting-sources", "user",
 	}
@@ -127,9 +129,12 @@ func (d Denial) Call() string {
 // ErrNoFindings is an answer without the list of issues, such as one cut short by a limit.
 var ErrNoFindings = errors.New("no list of issues in the answer")
 
-// reply is claude's answer in print mode with JSON output, of which the review needs the text and the refused calls.
+// reply is claude's answer in print mode with JSON output, of which the review needs the text, whether it is an error,
+// and the refused calls.
+// https://code.claude.com/docs/en/headless#get-structured-output
 type reply struct {
 	Type    string   `json:"type"`
+	IsError bool     `json:"is_error"`
 	Result  string   `json:"result"`
 	Denials []Denial `json:"permission_denials"`
 }
@@ -139,31 +144,26 @@ const fence = "```json"
 
 // Findings reads the findings from claude's JSON answer, which may come with other lines around it, such as those of
 // a connection; the answer is the last object of type result. Its list is the result, or the last fenced block in it
-// that starts with a list, since an example may come before it. Findings in vendored code are left out. The tool calls
-// the permissions refused come along.
+// that starts with a list, since an example may come before it; an error counts as an answer without one. Findings in
+// vendored code are left out. The tool calls the permissions refused come along, also with ErrNoFindings.
 func Findings(answer string) ([]Finding, []Denial, error) {
-	found, err := result(answer)
-	if err != nil {
-		return nil, nil, err
-	}
+	found := result(answer)
 	text := strings.TrimSpace(found.Result)
 	if !strings.HasPrefix(text, "[") {
 		text = lastFenced(text)
 	}
-	if text == "" {
-		return nil, found.Denials, ErrNoFindings
-	}
 	// a decoder ends at the list's own end, whatever its strings hold
 	var findings []Finding
-	if err := json.NewDecoder(strings.NewReader(text)).Decode(&findings); err != nil {
-		return nil, found.Denials, fmt.Errorf("%w: %v", ErrNoFindings, err)
+	if err := json.NewDecoder(strings.NewReader(text)).Decode(&findings); err != nil || found.IsError {
+		return nil, found.Denials, ErrNoFindings
 	}
 	return slices.DeleteFunc(findings, func(f Finding) bool { return strings.HasPrefix(f.File, vendored) }), found.Denials, nil
 }
 
-// result is the last object of type result that starts a line of the answer; the lines inside an object don't count.
-func result(answer string) (reply, error) {
-	var last *reply
+// result is the last object of type result that starts a line of the answer, or an empty one; the lines inside an object
+// don't count.
+func result(answer string) reply {
+	var last reply
 	for rest := answer; rest != ""; {
 		line, next, _ := strings.Cut(rest, "\n")
 		if strings.HasPrefix(strings.TrimSpace(line), "{") {
@@ -172,17 +172,14 @@ func result(answer string) (reply, error) {
 			var object reply
 			if decoder.Decode(&object) == nil {
 				if object.Type == "result" {
-					last = &object
+					last = object
 				}
 				next = start[decoder.InputOffset():]
 			}
 		}
 		rest = next
 	}
-	if last == nil {
-		return reply{}, fmt.Errorf("%w: no object of type result", ErrNoFindings)
-	}
-	return *last, nil
+	return last
 }
 
 // lastFenced is the content of the last block in text whose fence starts a line and whose content starts with a list,
