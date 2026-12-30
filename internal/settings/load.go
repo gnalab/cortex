@@ -14,28 +14,50 @@ import (
 
 	"cortex/internal/git"
 	"cortex/internal/memory"
+	"cortex/internal/output"
 )
 
 // FileName is the name of the project's file in its memory.
 const FileName = "cortex.toml"
 
-// Error is a mistake in a file of settings, at a line, and its hint if it has one.
+// Error is a mistake in a file of settings, at a line, and its hint if it has one. On is the branch or the pull request
+// that a project's file is read from.
 type Error struct {
 	File string
 	Line int
+	On   string
 	Text string
 	Hint string
 }
 
 func (e *Error) Error() string {
-	if e.Line == 0 {
-		return fmt.Sprintf("%s: %s", e.File, e.Text)
+	where := e.File
+	if e.Line > 0 {
+		where += fmt.Sprintf(":%d", e.Line)
 	}
-	return fmt.Sprintf("%s:%d: %s", e.File, e.Line, e.Text)
+	if e.On != "" {
+		where += " on " + e.On
+	}
+	return where + ": " + e.Text
 }
 
 func (e *Error) WayOut() string {
 	return e.Hint
+}
+
+// ProjectMistake is the mistake that err names in the project's file, for a command that goes on with the user's
+// settings then, which ForRepo returned with it; any other err is returned as it is.
+func ProjectMistake(err error) (*Error, error) {
+	var mistake *Error
+	if errors.As(err, &mistake) && mistake.On != "" {
+		return mistake, nil
+	}
+	return nil, err
+}
+
+// Warn shows the mistake to who goes on without the project's settings.
+func (e *Error) Warn(p *output.Printer) {
+	p.Warning(e.Error(), "the project's settings don't count")
 }
 
 // UserFile is where the user's settings are.
@@ -47,59 +69,88 @@ func UserFile() string {
 	return filepath.Join(folder, "cortex", "config.toml")
 }
 
-// User returns the built-in settings with the user's file over them, which is enough for what a project can't set.
-func User() (Settings, error) {
+// ForUser returns the settings of a repo without the project's file: built in, with the user's file over them, and ~ and
+// {repo} filled in.
+func ForUser(repo *git.Repo) (Settings, error) {
 	settings := Defaults()
 	file := UserFile()
 	content, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) || file == "" {
-		return settings, nil
-	}
-	if err != nil {
+	// a file that isn't there is an empty one
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return settings, err
 	}
-	return settings, decodeInto(&settings, content, file, Settings{})
+	if err := decodeInto(&settings, content, Error{File: file}, Settings{}); err != nil {
+		return settings, err
+	}
+	err = settings.fill(repo)
+	return settings, err
 }
 
-// ForRepo returns the settings of a repo: built in, the user's file, and the project's file as saved, with ~ and {repo}
-// filled in. It also returns the project's memory.
+// ForRepo returns the settings of a repo: ForUser, with the project's file as saved over them. It also returns the
+// project's memory. It asks no remote, so it goes by what the last fetch brought. With a mistake in the project's file,
+// the settings are those of ForUser.
 func ForRepo(repo *git.Repo) (Settings, memory.Memory, error) {
-	settings, err := User()
+	return AsPushed(repo, repo.DefaultBranch())
+}
+
+// AsPushed is ForRepo once the repo's remote has named its default branch and sent it.
+func AsPushed(repo *git.Repo, branch string) (Settings, memory.Memory, error) {
+	settings, err := ForUser(repo)
 	if err != nil {
 		return settings, memory.Memory{}, err
 	}
-	name, err := repo.Name()
-	if err != nil {
-		return settings, memory.Memory{}, err
-	}
-	home, _ := os.UserHomeDir()
-	filled := settings
-	filled.fill(name, home, repo.Top)
-	found, err := memory.Find(string(filled.Memory.Project), repo)
+	found, err := memory.Find(string(settings.Memory.Project), repo)
 	if err != nil {
 		return settings, found, err
 	}
-	content, revision, err := found.File(FileName, filled.Branches.Dev)
+	if found.Repo != nil && !found.In(repo) {
+		branch = found.Repo.DefaultBranch()
+	}
+	content, revision, err := found.File(FileName, branch)
+	if err != nil || content == nil {
+		return settings, found, err
+	}
+	file, err := ProjectFile(found, repo)
 	if err != nil {
 		return settings, found, err
 	}
-	if content != nil {
-		file := fmt.Sprintf("%s on %s", filepath.Join(found.Folder, FileName), revision)
-		if err := decodeInto(&settings, content, file, project()); err != nil {
-			return settings, found, err
-		}
+	if file == "" {
+		file = filepath.Join(found.Folder, FileName)
 	}
-	settings.fill(name, home, repo.Top)
-	return settings, found, nil
+	if err := decodeInto(&settings, content, Error{File: file, On: git.ShortName(revision)}, project()); err != nil {
+		return settings, found, err
+	}
+	err = settings.fill(repo)
+	return settings, found, err
 }
 
 // ProjectFile is where ForRepo reads the project's file from, as a path in repo from its top; empty if the memory
 // lies in another repo, which a change to repo doesn't reach.
 func ProjectFile(found memory.Memory, repo *git.Repo) (string, error) {
-	if found.Repo == nil || found.Repo.Top != repo.Top {
+	if !found.In(repo) {
 		return "", nil
 	}
 	return found.Path(FileName)
+}
+
+// CheckProject makes sure that the project's file has no mistake at a revision of repo, which the error calls name; the
+// path file is that of ProjectFile, and empty is none.
+func CheckProject(repo *git.Repo, file, revision, name string) error {
+	if file == "" {
+		return nil
+	}
+	_, err := projectAt(repo, file, revision, name)
+	return err
+}
+
+// projectAt is what the project's file alone sets at a revision of repo; with a mistake in it, nothing.
+func projectAt(repo *git.Repo, file, revision, name string) (Settings, error) {
+	var settings Settings
+	content, found, err := repo.File(revision, file)
+	if err == nil && found {
+		err = decodeInto(&settings, content, Error{File: file, On: name}, project())
+	}
+	return settings, err
 }
 
 // project is the part of Settings that a project's file may set.
@@ -124,41 +175,54 @@ func projectPart(of reflect.Type) reflect.Type {
 	return reflect.StructOf(fields)
 }
 
-// decodeInto reads content over settings. A name that isn't a setting is an error, and so is one outside allowed.
-func decodeInto(settings *Settings, content []byte, file string, allowed any) error {
-	if err := strict(content, new(Settings), file, "is not a setting"); err != nil {
+// decodeInto reads content over settings. A name that isn't a setting is an error at the place, and so is one outside
+// allowed.
+func decodeInto(settings *Settings, content []byte, place Error, allowed any) error {
+	if err := strict(content, new(Settings), place, "is not a setting"); err != nil {
 		return err
 	}
-	if err := strict(content, reflect.New(reflect.TypeOf(allowed)).Interface(), file, "can't be set by a project"); err != nil {
+	if err := strict(content, reflect.New(reflect.TypeOf(allowed)).Interface(), place, "can't be set by a project"); err != nil {
 		return err
 	}
 	return toml.Unmarshal(content, settings)
 }
 
-func strict(content []byte, into any, file, unknown string) error {
+func strict(content []byte, into any, mistake Error, unknown string) error {
 	err := toml.NewDecoder(bytes.NewReader(content)).DisallowUnknownFields().Decode(into)
+	if err == nil {
+		return nil
+	}
 	var missing *toml.StrictMissingError
-	if errors.As(err, &missing) {
-		first := missing.Errors[0]
-		line, _ := first.Position()
-		return &Error{File: file, Line: line, Text: strings.Join(first.Key(), ".") + " " + unknown}
-	}
 	var decode *toml.DecodeError
-	if errors.As(err, &decode) {
-		line, _ := decode.Position()
-		mistake := &Error{File: file, Line: line, Text: strings.TrimPrefix(decode.Error(), "toml: ")}
-		// the decoder keeps only the text of a mistake that a value's own decoding names
-		if strings.HasSuffix(mistake.Text, " for "+depthSetting) {
-			mistake.Hint = depthHint
-		}
-		return mistake
+	switch {
+	case errors.As(err, &missing):
+		first := missing.Errors[0]
+		mistake.Line, _ = first.Position()
+		mistake.Text = strings.Join(first.Key(), ".") + " " + unknown
+	case errors.As(err, &decode):
+		mistake.Line, _ = decode.Position()
+		mistake.Text = strings.TrimPrefix(decode.Error(), "toml: ")
+	default:
+		// a value that isn't a string comes back as the value's own decoding put it, without a line
+		mistake.Text = err.Error()
 	}
-	return err
+	// the decoder keeps only the text of a mistake that a value's own decoding names
+	if strings.HasSuffix(mistake.Text, " for "+depthSetting) {
+		mistake.Hint = depthHint
+	}
+	return &mistake
 }
 
-// fill puts the repo's name for {repo} into every value, and turns each Path into an absolute one.
-func (s *Settings) fill(repo, home, top string) {
-	fillValue(reflect.ValueOf(s).Elem(), repo, home, top)
+// fill puts the repo's name for {repo} into every value, and turns each Path into an absolute one. What is filled
+// already stays as it is.
+func (s *Settings) fill(repo *git.Repo) error {
+	name, err := repo.Name()
+	if err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	fillValue(reflect.ValueOf(s).Elem(), name, home, repo.Top)
+	return nil
 }
 
 func fillValue(value reflect.Value, repo, home, top string) {

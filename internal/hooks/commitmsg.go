@@ -28,7 +28,8 @@ func commitMessage(p *output.Printer, file string) int {
 		return 1
 	}
 	found, _, err := settings.ForRepo(repo)
-	if err != nil {
+	// pre-commit shows a mistake in the project's file
+	if _, err = settings.ProjectMistake(err); err != nil {
 		p.Error(err)
 		return 1
 	}

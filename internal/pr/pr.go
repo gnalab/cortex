@@ -105,6 +105,8 @@ type proposing struct {
 	noForge string
 	// target is the remote's default branch, and onto its commit.
 	target, onto string
+	// mistake is what is wrong with the project's file there, if anything is; its settings don't count then.
+	mistake *settings.Error
 }
 
 // sending is a branch on its way out.
@@ -174,6 +176,9 @@ func (m *proposing) branch(name, file string) error {
 		return err
 	}
 	if _, err := m.count(name, s.commit); err != nil {
+		return err
+	}
+	if err := m.project(m.Repo, s.commit, name); err != nil {
 		return err
 	}
 	// before the checks, so that nobody waits for them in vain
@@ -264,6 +269,30 @@ func (m *proposing) showWords(words message) {
 	for _, line := range words.lines() {
 		m.P.Line(line)
 	}
+}
+
+// project makes sure that the project's file has no mistake as it goes out, at a revision of repo that an error calls
+// name, unless the target branch has the same one. If only the target branch has one, that is a warning.
+func (m *proposing) project(repo *git.Repo, revision, name string) error {
+	file, err := settings.ProjectFile(m.Memory, m.Repo)
+	if err != nil {
+		return err
+	}
+	if m.mistake != nil && file == "" {
+		// it lies in another repo, where this doesn't correct it
+		return m.mistake
+	}
+	if err := settings.CheckProject(repo, file, revision, name); err != nil {
+		var mistake *settings.Error
+		if m.mistake != nil && errors.As(err, &mistake) && mistake.Line == m.mistake.Line && mistake.Text == m.mistake.Text {
+			return m.mistake
+		}
+		return err
+	}
+	if m.mistake != nil {
+		m.mistake.Warn(m.P)
+	}
+	return nil
 }
 
 // widening shows what the change from..to in repo, which holds the objects of the repo merged into, does to the

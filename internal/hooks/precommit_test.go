@@ -16,6 +16,16 @@ format = 'git ls-files -z | xargs -0 sed -i s/unformatted/formatted/'
 `
 
 func TestPreCommit(t *testing.T) {
+	// corrects stages a text and the correction of a mistake that the default branch has
+	corrects := func(text string) func(t *testing.T, repo *gittest.Repo) string {
+		return func(t *testing.T, repo *gittest.Repo) string {
+			repo.Commit("chore: a setting", mistaken)
+			repo.AddOrigin("main")
+			repo.Write(map[string]string{".claude/cortex.toml": "[repo]\n", "a.md": text})
+			repo.Git("add", "--all")
+			return repo.Top
+		}
+	}
 	cases := []struct {
 		name     string
 		settings string
@@ -281,6 +291,23 @@ func TestPreCommit(t *testing.T) {
 			commit:  []string{"commit", "-m", "docs: memory"},
 			refused: true,
 			output:  []string{".claude belongs in the memory", "CLAUDE.md belongs in the memory"},
+		},
+		{
+			name:     "a mistake in the project's file on the default branch: a warning, and nothing is formatted",
+			settings: standIn + "[commit]\nplain = true\n",
+			prepare:  corrects("unformatted\n"),
+			commit:   []string{"commit", "-m", "fix: the setting"},
+			output:   []string{warned},
+			files:    map[string]string{"a.md": "unformatted\n", ".claude/cortex.toml": "[repo]\n"},
+			worktree: map[string]string{"a.md": "unformatted\n"},
+		},
+		{
+			name:     "a mistake in the project's file on the default branch: commit.plain of the user's settings counts",
+			settings: "[commit]\nplain = true\n",
+			prepare:  corrects("sunny \u2014 warm\n"),
+			commit:   []string{"commit", "-m", "fix: the setting"},
+			refused:  true,
+			output:   []string{warned, "error: a.md:1: U+2014"},
 		},
 		{
 			name: "an instruction file deleted, with the memory elsewhere",

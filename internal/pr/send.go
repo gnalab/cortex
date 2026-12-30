@@ -113,7 +113,7 @@ func (m *proposing) send(s *sending) error {
 // sent names what was pushed: the branch, with the fork it went into, and outside a session whether it is signed.
 func (m *proposing) sent(s *sending) (string, error) {
 	detail := s.branch
-	if m.to.name != way.Remote {
+	if m.to.name != git.Remote {
 		detail = m.to.name + " " + detail
 	}
 	if m.session {

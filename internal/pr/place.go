@@ -12,7 +12,6 @@ import (
 	"cortex/internal/git"
 	"cortex/internal/output"
 	"cortex/internal/settings"
-	"cortex/internal/way"
 )
 
 // place is a repo as git reaches it.
@@ -38,7 +37,7 @@ func (m *proposing) connect() error {
 			return errors.New(setting + " is not set, so this session can't open pull requests")
 		}
 	}
-	m.from = place{git: m.Repo, at: way.Remote, name: way.Remote}
+	m.from = place{git: m.Repo, at: git.Remote, name: git.Remote}
 	m.to = m.from
 	address := m.Settings.Forge.URL
 	owner, repo, there := forge.Locate(address, origin)
@@ -46,7 +45,7 @@ func (m *proposing) connect() error {
 	case address == "":
 		m.noForge = "forge.url not set"
 	case !there:
-		m.noForge = way.Remote + " is on another host than forge.url"
+		m.noForge = git.Remote + " is on another host than forge.url"
 	case file == "":
 		return errors.New(setting + " is not set, and forge.url needs it")
 	default:
@@ -68,7 +67,11 @@ func (m *proposing) connect() error {
 		}
 		return errors.New(m.noForge + ", and session.fork needs the forge")
 	}
-	m.target, m.onto, err = m.Target(m.from.git, m.from.at)
+	if m.target, m.onto, err = m.Target(m.from.git, m.from.at); err != nil {
+		return err
+	}
+	// what goes out may correct a mistake
+	m.mistake, err = settings.ProjectMistake(m.ReadProject(m.target))
 	return err
 }
 
@@ -76,7 +79,7 @@ func (m *proposing) connect() error {
 // session.fork is set.
 func (m *proposing) signIn(signedIn *git.Repo) error {
 	name := m.forgejo.Name()
-	m.from = place{git: signedIn, at: m.forgejo.Address(name), name: way.Remote, repo: name}
+	m.from = place{git: signedIn, at: m.forgejo.Address(name), name: git.Remote, repo: name}
 	m.to = m.from
 	if !m.Settings.Session.Fork {
 		return nil
@@ -163,7 +166,7 @@ func (m *proposing) replaceable(s *sending, number int) error {
 // pushedHere tells whether the commit was pushed from this repo as the branch.
 func (m *proposing) pushedHere(branch, commit string) bool {
 	// the second part is what git writes into the reflog after a push from here
-	moves, _ := m.Repo.Git("log", "--walk-reflogs", "--no-show-signature", "--format=%H %gs", m.Ref(branch))
+	moves, _ := m.Repo.Git("log", "--walk-reflogs", "--no-show-signature", "--format=%H %gs", git.Tracking(branch))
 	return slices.Contains(strings.Split(moves, "\n"), commit+" update by push")
 }
 

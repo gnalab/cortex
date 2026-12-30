@@ -13,6 +13,7 @@ import (
 	"cortex/internal/forgetest"
 	"cortex/internal/gittest"
 	"cortex/internal/hooks"
+	"cortex/internal/output"
 	"cortex/internal/pr"
 	"cortex/internal/settings"
 )
@@ -49,7 +50,7 @@ func newScene(t *testing.T) *scene {
 		ran: filepath.Join(t.TempDir(), "ran")}
 	t.Setenv("RAN", s.ran)
 	repo.Git("remote", "set-url", "origin", s.forgejo.SSH())
-	s.config = map[string]string{"repo": `check = "true"`, "commit": "form = false",
+	s.config = map[string]string{"repo": `check = "true"`,
 		"forge": fmt.Sprintf("url = %q\ntoken_file = %q", s.forgejo.URL, s.forgejo.TokenFile)}
 	s.set("repo", `check = "true"`)
 	t.Chdir(repo.Top)
@@ -216,9 +217,14 @@ func (s *scene) opened(number int, name, title, text string) {
 	}
 }
 
-// A case that interrupts cortex pr runs this test binary as it.
+// A case that interrupts cortex pr runs this test binary as it, and one that commits with a hook as "pr hook <event>".
 func TestMain(m *testing.M) {
-	gittest.Main(m, pr.Name, pr.Run)
+	gittest.Main(m, pr.Name, func(p *output.Printer, arguments []string) int {
+		if len(arguments) > 1 && arguments[0] == "hook" {
+			return hooks.Run(p, arguments[1], arguments[2:])
+		}
+		return pr.Run(p, arguments)
+	})
 }
 
 func TestPr(t *testing.T) {
@@ -465,6 +471,91 @@ func TestPr(t *testing.T) {
 				s.repo.Git("branch", "chore/no-flake", s.repo.CommitOn("origin/main", "chore: no flake",
 					map[string]string{settings.FlakeFile: gittest.Removed}))
 				s.refuses(1, "", []string{"chore/no-flake", "--yes"}, "failed  checks   flake.nix removed\n\n  the checks need it\n")
+			},
+		},
+		{
+			name: "the project's file counts as origin has it now, whatever the last fetch or a change to the refs here left",
+			run: func(s *scene) {
+				const file = ".claude/" + settings.FileName
+				s.onBranch()
+				s.repo.Git("update-ref", "refs/remotes/origin/main", s.repo.CommitOn("main", "chore: not pushed",
+					map[string]string{file: "[repo]\ncheck = \"not pushed\"\n[forge]\nurl = \"https://example.org\"\n"}))
+				s.onMain("chore: a check", map[string]string{file: "[repo]\n" + checkRuns + "\n"})
+				s.refuses(0, "", []string{"--dry-run"}, "-> main, 2 commits\n", "ok      checks   touch ")
+				gittest.Run(s.t, s.remote, "git", "branch", "-m", "main", "trunk")
+				s.refuses(0, "", []string{"--dry-run"}, "-> trunk, 2 commits\n", "ok      checks   touch ")
+
+				// a memory in another repo counts as the last fetch there left it
+				memories, _ := gittest.WithOrigin(s.t, "memories", map[string]string{settings.FileName: "[repo]\ncheck = \"echo memory\"\n"})
+				s.set("memory", fmt.Sprintf("project = %q", memories.Top))
+				s.repo.Commit("chore: not the project's file", map[string]string{settings.FileName: "[container]\nextra_packages = [\"jq\"]\n"})
+				s.lacks(s.refuses(0, "", []string{"--dry-run"}, "ok      checks   echo memory\n"), "warning")
+				memories.Commit("chore: a wrong name", map[string]string{settings.FileName: "[repo]\nchecks = \"true\"\n"})
+				memories.Git("push", "--quiet", "origin", "main")
+				text := s.refuses(1, "", []string{"--yes"})
+				gittest.ContainsWrapped(s.t, text, "error: "+memories.Top+"/"+settings.FileName+":2 on origin/main: repo.checks is not a setting\n")
+				s.lacks(text, "warning", "ok      checks")
+			},
+		},
+		{
+			name: "a mistake in the project's file doesn't go out, and the branch that corrects the one on main does",
+			run: func(s *scene) {
+				const file, right = ".claude/" + settings.FileName, "[repo]\ncheck = \"true\"\n"
+				program, err := os.Executable()
+				if err != nil {
+					s.t.Fatal(err)
+				}
+				s.hook("pre-commit", program+" pr hook pre-commit")
+				s.hook("commit-msg", program+` pr hook commit-msg "$1"`)
+				commits := func(message string) string {
+					s.t.Helper()
+					s.repo.Git("add", "--all")
+					return gittest.Run(s.t, s.repo.Top, "git", "commit", "--quiet", "-m", message)
+				}
+				for i, wrong := range []struct{ content, line, mistake, worse, worseLine, other string }{
+					{right + "formats = \"true\"\n", ":3", ": repo.formats is not a setting",
+						right + "style = \"true\"\n", ":3", ": repo.style is not a setting"},
+					{"[repo\n" + right, ":1", ": ", "\n[repo\n" + right, ":2", ": "},
+				} {
+					number, one := fmt.Sprint(i), func(name string) string { return fmt.Sprintf("%s-%d", name, i) }
+					s.set("repo", checkRuns+"\nformat = \"true\"")
+					s.set("commit", "")
+					s.repo.Git("fetch", "--quiet", "origin")
+					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("wrong"), "origin/main")
+					s.repo.Commit("chore: a setting", map[string]string{file: wrong.content})
+					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on "+one("wrong")+wrong.mistake), "checks", "warning")
+
+					// it got to main another way, so no branch goes out that has it as well, or a mistake of its own
+					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("other"), "origin/main")
+					s.repo.Commit("docs: a note", map[string]string{one("note"): "a note\n"})
+					s.onMain("chore: a setting", map[string]string{file: wrong.content})
+					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on origin/main"+wrong.mistake), "checks", "warning")
+					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("worse"), "origin/main")
+					s.repo.Commit("chore: a setting", map[string]string{file: wrong.worse})
+					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.worseLine+" on "+one("worse")+wrong.other), "checks", "warning")
+
+					// the commit that corrects it goes through, with one warning from both hooks
+					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("correct"), "origin/main")
+					s.repo.Write(map[string]string{file: right + "# " + number + "\n"})
+					text := commits("fix: the setting")
+					gittest.Contains(s.t, text, "warning: "+file+wrong.line+" on origin/main"+wrong.mistake, "\n  the project's settings don't count")
+					if strings.Count(text, "warning:") != 1 {
+						s.t.Errorf("not one warning:\n%s", text)
+					}
+					s.onMain("docs: "+number, map[string]string{"README.md": number + "\n"})
+					s.succeeds("y\n", nil, "ok      rebase ", "\nwarning: "+file+wrong.line+" on origin/main"+wrong.mistake, "\n  the project's settings don't count\n", "ok      checks   touch \"$RAN\"\n",
+						"\nwarning: "+file+" changes what runs with your rights\n  check: not set -> true\n", "/pulls/"+fmt.Sprint(i+1)+"\n")
+
+					// merged, everything works again
+					s.repo.Git("push", "--quiet", s.remote, one("correct")+":refs/heads/main")
+					s.repo.Git("fetch", "--quiet", "origin")
+					s.repo.Git("switch", "--quiet", one("other"))
+					s.repo.Write(map[string]string{one("another"): "a note\n"})
+					if text := commits("docs: a note"); text != "" {
+						s.t.Errorf("a commit after the correction:\n%s", text)
+					}
+					s.lacks(s.refuses(0, "", []string{"--dry-run"}, "ok      checks   true\n"), "warning")
+				}
 			},
 		},
 		{

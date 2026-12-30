@@ -168,13 +168,21 @@ func (r *Repo) Files() string {
 // the repo and the origin's path.
 func WithOrigin(t *testing.T, name string, files map[string]string) (*Repo, string) {
 	t.Helper()
-	remote := Bare(t)
 	repo := New(t, name)
-	repo.Git("remote", "add", "origin", remote)
 	repo.Commit("chore: start", files)
-	repo.Git("push", "--quiet", "origin", "main")
-	repo.Git("fetch", "--quiet", "origin")
-	return repo, remote
+	return repo, repo.AddOrigin("main")
+}
+
+// AddOrigin gives the repo a bare origin with its branches and that default branch, which origin/HEAD names; it returns
+// the origin's path.
+func (r *Repo) AddOrigin(branch string) string {
+	r.t.Helper()
+	remote := Bare(r.t)
+	Run(r.t, remote, "git", "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	r.Git("remote", "add", "origin", remote)
+	r.Git("push", "--quiet", "origin", "--all")
+	r.Git("remote", "set-head", "origin", "--auto")
+	return remote
 }
 
 // gitlinkMark starts the content that Gitlink gives, which no file of a test has.

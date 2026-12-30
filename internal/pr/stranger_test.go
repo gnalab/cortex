@@ -232,6 +232,8 @@ func TestPrNumber(t *testing.T) {
 		{
 			name: "a stranger's pull request hides nothing: invisible characters, what files and settings of the repo and the owner hide, quoted names, and warns of what runs",
 			run: func(s *scene) {
+				// other tests leave their folders in the shared one while they run
+				s.t.Setenv("TMPDIR", s.t.TempDir())
 				s.others(nil)
 				weather, github := s.repo, s.github
 				weather.Commit("chore: attributes and a submodule", map[string]string{".gitattributes": "*.sh -diff\n",
@@ -299,6 +301,22 @@ func TestPrNumber(t *testing.T) {
 				if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "cortex-apart-*")); len(left) > 0 {
 					s.t.Errorf("the git dir apart is still there: %q", left)
 				}
+			},
+		},
+		{
+			name: "a mistake in the project's file stops it after the change was shown, unless it corrects the one on main",
+			run: func(s *scene) {
+				const file, right = ".claude/" + settings.FileName, "[repo]\ncheck = \"true\"\n"
+				s.others(map[string]string{file: right + "[forge]\nurl = \"\"\n"})
+				s.lacks(s.refuses(1, "", []string{"5"}, "\n+url = \"\"\n", "\nerror: "+file+":3 on #5: forge can't be set by a project\n"), "[y/N]")
+
+				s.onMain("chore: a setting", map[string]string{file: right + "formats = \"true\"\n"})
+				s.repo.Git("pull", "--quiet", s.remote, "main")
+				s.others(map[string]string{"note.txt": "a note\n"})
+				s.lacks(s.refuses(1, "", []string{"5"}, "\n+a note\n", "\nerror: "+file+":3 on origin/main: repo.formats is not a setting\n"), "[y/N]")
+				s.others(map[string]string{file: right})
+				s.refuses(1, "n\n", []string{"5"}, "\n-formats = \"true\"\n", "  check: not set -> true\n", asked,
+					"\nwarning: "+file+":3 on origin/main: repo.formats is not a setting\n  the project's settings don't count\n")
 			},
 		},
 		{

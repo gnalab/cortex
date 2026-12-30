@@ -21,6 +21,12 @@ func TestMain(m *testing.M) {
 	})
 }
 
+// The project's file with a mistake, and the warning of a commit where the default branch has it.
+var (
+	mistaken = map[string]string{".claude/cortex.toml": "[repo]\nformats = \"true\"\n[commit]\nplain = false\n"}
+	warned   = "warning: .claude/cortex.toml:2 on origin/main: repo.formats is not a setting\n  the project's settings don't count\n"
+)
+
 // hooked runs git in folder with cortex's three hooks set through -c, and returns its output and whether it succeeded.
 func hooked(t *testing.T, folder string, arguments ...string) (string, bool) {
 	t.Helper()

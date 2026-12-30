@@ -140,7 +140,7 @@ ok      push     feat/forecast-view, signed
 		{
 			name: "a failed check named below its row, a program's output, a link",
 			print: func(p *Printer, wait func(time.Duration)) {
-				p.Head("weather", "dev")
+				p.Head("weather", "main")
 				step := p.Start("checks", "")
 				wait(12 * time.Second)
 				step.Failed("1 failed, 6 passed")
@@ -154,7 +154,7 @@ ok      push     feat/forecast-view, signed
 				p.Raw("\n\nremote error\r\nConnection closed.\r\n")
 				p.Ok("push", p.Link("pull request #1", "https://forge.example.org/owner/weather/pulls/1"))
 			},
-			plain: `weather  dev
+			plain: `weather  main
 
 failed  checks   1 failed, 6 passed                   12 s
 
@@ -169,7 +169,7 @@ skipped review   review.command not set
 
 ok      push     pull request #1, https://forge.example.org/owner/weather/pulls/1
 `,
-			color: "\x1b[1mweather\x1b[0m  dev\n" +
+			color: "\x1b[1mweather\x1b[0m  main\n" +
 				"\n" +
 				"\x1b[33m...\x1b[0m     checks                                         0 s\r\x1b[2K" +
 				"\x1b[31mfailed\x1b[0m  checks   1 failed, 6 passed                   12 s\n" +
@@ -321,7 +321,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				p.Command(`git commit --quiet -m 'it'\''s five days' --author "A  Name" /home/name/weather`)
 				p.Command(`echo 'a quoted word that is wider than this whole line' && true`)
 				p.Command(`cat a\ file\ with\ some\ more\ spaces another\ one\\ last`)
-				p.Error(Problem("forecast-view conflicts with dev in src/view.go", "rebase the branch, then run cortex pr again"))
+				p.Error(Problem("forecast-view conflicts with main in src/view.go", "rebase the branch, then run cortex pr again"))
 				p.Error(CommandProblem("main moved on", "git -C '/home/name/my projects' merge origin/main && git -C /home/name/b status"))
 			},
 			plain: `ok      push     pull request #7 of the
@@ -363,9 +363,9 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  cat \\\n" +
 				"  a\\ file\\ with\\ some\\ more\\ spaces \\\n" +
 				"  another\\ one\\\\ last\n",
-			err: "\nerror: forecast-view conflicts with dev\n       in src/view.go\n" +
+			err: "\nerror: forecast-view conflicts with main\n       in src/view.go\n" +
 				"hint:  rebase the branch, then run\n       cortex pr again\n" + moved,
-			colorErr: "\n\x1b[31merror:\x1b[0m forecast-view conflicts with dev\n       in src/view.go\n" +
+			colorErr: "\n\x1b[31merror:\x1b[0m forecast-view conflicts with main\n       in src/view.go\n" +
 				"hint:  rebase the branch, then run\n       cortex pr again\n" + strings.Replace(moved, "error:", "\x1b[31merror:\x1b[0m", 1),
 			code: 1,
 		},

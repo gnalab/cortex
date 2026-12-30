@@ -741,11 +741,6 @@ func (s *Step) Failed(detail string, reasons ...string) {
 	}
 }
 
-// Skipped ends a step that didn't do what it was for, and why.
-func (s *Step) Skipped(detail string) {
-	s.p.row(skipped, s.what, detail, s.end())
-}
-
 // End ends the step without a row of its own, since what follows says how it ended.
 func (s *Step) End() {
 	s.end()

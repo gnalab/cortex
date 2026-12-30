@@ -44,7 +44,7 @@ func Run(p *output.Printer, arguments []string) int {
 		p.Error(output.UsageError("review takes a tag or commit, --depth and --dry-run", usage))
 		return p.Code()
 	}
-	chosen, known := settings.ParseDepth(*depth)
+	given, known := settings.ParseDepth(*depth)
 	if *depth != "" && !known {
 		p.Error(output.WrongCall(settings.DepthProblem(*depth, "--depth")))
 		return p.Code()
@@ -54,10 +54,7 @@ func Run(p *output.Printer, arguments []string) int {
 		p.Error(err)
 		return p.Code()
 	}
-	r := &reviewing{Way: w, depth: w.Settings.Review.Depth}
-	if *depth != "" {
-		r.depth = chosen
-	}
+	r := &reviewing{Way: w, depth: given}
 	if err := r.run(since, *dryRun); err != nil {
 		p.Error(err)
 	}
@@ -66,6 +63,7 @@ func Run(p *output.Printer, arguments []string) int {
 
 type reviewing struct {
 	*way.Way
+	// depth is that of --depth, or else the settings'.
 	depth settings.Depth
 	// repo is the repo's name, and about what is reviewed, as the first line names it.
 	repo, about string
@@ -82,6 +80,9 @@ func (r *reviewing) run(since []string, dryRun bool) error {
 	}
 	if err := r.find(since); err != nil {
 		return err
+	}
+	if r.depth.String() == "" {
+		r.depth = r.Settings.Review.Depth
 	}
 	var err error
 	if r.repo, err = r.Repo.Name(); err != nil {
@@ -117,8 +118,11 @@ func (r *reviewing) find(since []string) error {
 	if _, err := r.Origin(); err != nil {
 		return err
 	}
-	target, newest, err := r.Target(r.Repo, way.Remote)
+	target, newest, err := r.Target(r.Repo, git.Remote)
 	if err != nil {
+		return err
+	}
+	if err := r.ReadProject(target); err != nil {
 		return err
 	}
 	if len(since) == 0 {

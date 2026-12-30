@@ -129,7 +129,8 @@ func TestReview(t *testing.T) {
 				tagged := s.repo.OnMain(s.remote, "feat: one", map[string]string{"days.txt": "one\n"})
 				gittest.Run(s.t, s.remote, "git", "tag", "v0.1.0", tagged)
 				s.repo.Git("fetch", "--quiet", "--no-tags", "origin")
-				two := s.repo.OnMain(s.remote, "feat: two", map[string]string{"days.txt": "two\n"})
+				two := s.repo.OnMain(s.remote, "feat: two", map[string]string{"days.txt": "two\n",
+					".claude/cortex.toml": "[review]\ndepth = \"low\"\n"})
 				newest := s.repo.OnMain(s.remote, "feat: three", map[string]string{"days.txt": "three\n"})
 				s.onBranch()
 				// a ref of origin that ends in HEAD isn't its HEAD
@@ -147,11 +148,11 @@ func TestReview(t *testing.T) {
 					s.t.Errorf("it changed more than the tag")
 				}
 				searched, _ := os.ReadFile(s.searched)
-				s.reviewed(string(searched), "medium", tagged, newest)
+				s.reviewed(string(searched), "low", tagged, newest)
 
 				s.repo.Git("switch", "--quiet", "--detach")
 				_, line := s.review(0, []string{two}, "weather  "+two[:7]+" .. main, 1 commit\n")
-				s.reviewed(line, "medium", two, newest)
+				s.reviewed(line, "low", two, newest)
 				_, line = s.review(0, []string{newest[:10]}, "weather  "+newest[:7]+" .. main, 0 commits\n\nskipped review   no commits\n")
 				if line != "" {
 					s.t.Errorf("nothing was reviewed: %s", line)
@@ -343,6 +344,8 @@ func TestReview(t *testing.T) {
 				s.review(0, []string{"--help"}, usage+"\nHas Claude review the current branch, ")
 
 				s.repo.Git("switch", "--quiet", branch)
+				s.repo.OnMain(s.remote, "chore: a setting", map[string]string{".claude/cortex.toml": "[review]\ndepths = \"low\"\n"})
+				s.review(1, nil, "error: .claude/cortex.toml:2 on origin/main: review.depths is not a setting\n")
 				s.repo.Git("config", "remote.origin.fetch", "+refs/heads/feat/*:refs/remotes/origin/feat/*")
 				s.repo.Git("update-ref", "-d", "refs/remotes/origin/main")
 				s.review(1, nil, "error: origin/main not found\n")

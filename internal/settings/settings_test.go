@@ -2,7 +2,7 @@
 package settings_test
 
 import (
-	"errors"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +13,29 @@ import (
 	"cortex/internal/settings"
 )
 
+// pushed is a repo whose origin has two branches, the first one the default, each with its name as repo.check. A third
+// one is checked out, pushed and tracked, and has commits and changes of its own.
+func pushed(t *testing.T, branch, other string) *gittest.Repo {
+	t.Helper()
+	repo := gittest.New(t, "weather")
+	check := func(name string) map[string]string {
+		return map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"" + name + "\"\n"}
+	}
+	branches := []string{branch, other, "work"}
+	for _, name := range branches {
+		repo.Git("switch", "--quiet", "-C", name)
+		repo.Commit("first", check(name))
+	}
+	repo.AddOrigin(branch)
+	for _, name := range branches {
+		repo.Git("switch", "--quiet", name)
+		repo.Git("branch", "--quiet", "--set-upstream-to", "origin/"+name)
+		repo.Commit("second", check("committed"))
+	}
+	repo.Write(check("unsaved"))
+	return repo
+}
+
 func TestSettings(t *testing.T) {
 	cases := []struct {
 		name string
@@ -21,10 +44,9 @@ func TestSettings(t *testing.T) {
 		check string
 		plain bool
 		// mounts are the container's extra_mounts, from the home folder.
-		mounts    []string
-		noMemory  bool
-		errorFile string
-		errorLine int
+		mounts   []string
+		noMemory bool
+		mistake  string
 	}{
 		{
 			name: "the later place wins",
@@ -43,18 +65,16 @@ func TestSettings(t *testing.T) {
 				gittest.UserSettings(t, "[memory]\nshared = \"~/x\"\nprojects = \"~/y\"\n")
 				return gittest.New(t, "weather").Top
 			},
-			errorFile: "config.toml",
-			errorLine: 3,
+			mistake: "/config.toml:3: ",
 		},
 		{
 			name: "a name a project may not set",
 			setup: func(t *testing.T) string {
 				repo := gittest.New(t, "weather")
-				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"x\"\n[branches]\ndev = \"x\"\n"})
+				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"x\"\n[forge]\nurl = \"x\"\n"})
 				return repo.Top
 			},
-			errorFile: "cortex.toml on HEAD",
-			errorLine: 3,
+			mistake: ".claude/cortex.toml:3 on HEAD: ",
 		},
 		{
 			name: "a depth Claude's review doesn't have on the machine",
@@ -63,32 +83,81 @@ func TestSettings(t *testing.T) {
 				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"x\"\n[review]\ndepth = \"ultra\"\n"})
 				return repo.Top
 			},
-			errorFile: "cortex.toml on HEAD",
-			errorLine: 4,
+			mistake: ".claude/cortex.toml:4 on HEAD: ",
 		},
 		{
-			name: "from branches.dev",
+			name: "a depth that is a number, which the decoder names without a line",
 			setup: func(t *testing.T) string {
 				repo := gittest.New(t, "weather")
-				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"dev\"\n"})
-				repo.Git("switch", "--quiet", "-c", "dev")
-				repo.Git("switch", "--quiet", "-c", "work")
-				repo.Commit("second", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"work\"\n"})
-				repo.Write(map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"unsaved\"\n"})
+				repo.Commit("first", map[string]string{".claude/cortex.toml": "[review]\ndepth = 3\n"})
 				return repo.Top
 			},
-			check: "dev",
+			mistake: ".claude/cortex.toml on HEAD: invalid value '3' for review.depth",
 		},
 		{
-			name: "from the pushed state of a memory repo without dev",
+			name: "from the default branch as pushed, not from another one pushed, committed or on its way",
 			setup: func(t *testing.T) string {
-				memories := gittest.New(t, "memories")
-				memories.Git("remote", "add", "origin", gittest.Bare(t))
-				memories.Commit("first", map[string]string{"projects/weather/cortex.toml": "[repo]\ncheck = \"pushed\"\n"})
-				memories.Git("push", "--quiet", "--set-upstream", "origin", "main")
+				return pushed(t, "main", "trunk").Top
+			},
+			check: "main",
+		},
+		{
+			name: "from a default branch with another name",
+			setup: func(t *testing.T) string {
+				return pushed(t, "trunk", "main").Top
+			},
+			check: "trunk",
+		},
+		{
+			name: "from main if nothing names the default branch",
+			setup: func(t *testing.T) string {
+				repo := pushed(t, "trunk", "main")
+				repo.Git("remote", "set-head", "origin", "--delete")
+				return repo.Top
+			},
+			check: "main",
+		},
+		{
+			name: "nothing from a repo whose remote has no default branch yet",
+			setup: func(t *testing.T) string {
+				repo := gittest.New(t, "weather")
+				repo.Git("remote", "add", "origin", gittest.Bare(t))
+				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"committed\"\n"})
+				repo.Git("push", "--quiet", "--set-upstream", "origin", "main:work")
+				return repo.Top
+			},
+			check: settings.DefaultCheck,
+		},
+		{
+			name: "nothing from a repo whose only remote is another one than origin",
+			setup: func(t *testing.T) string {
+				repo := pushed(t, "main", "trunk")
+				repo.Git("remote", "rename", "origin", "upstream")
+				return repo.Top
+			},
+			check: settings.DefaultCheck,
+		},
+		{
+			name: "nothing if git can't tell the remotes",
+			setup: func(t *testing.T) string {
+				repo := gittest.New(t, "weather")
+				repo.Commit("first", map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"committed\"\n"})
+				path, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				gittest.StandIn(t, "git", `test "$1" != remote && exec `+path+` "$@"`)
+				return repo.Top
+			},
+			check: settings.DefaultCheck,
+		},
+		{
+			name: "from the default branch of the repo that the memory lies in",
+			setup: func(t *testing.T) string {
+				memories, _ := gittest.WithOrigin(t, "memories", map[string]string{"projects/weather/cortex.toml": "[repo]\ncheck = \"pushed\"\n"})
 				memories.Commit("second", map[string]string{"projects/weather/cortex.toml": "[repo]\ncheck = \"committed\"\n"})
 				gittest.UserSettings(t, "[memory]\nproject = \""+memories.Top+"/projects/{repo}\"\n")
-				return gittest.New(t, "weather").Top
+				return pushed(t, "trunk", "main").Top
 			},
 			check: "pushed",
 		},
@@ -159,10 +228,9 @@ func TestSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			found, memory, err := settings.ForRepo(repo)
-			var mistake *settings.Error
-			if c.errorFile != "" {
-				if !errors.As(err, &mistake) || !strings.HasSuffix(mistake.File, c.errorFile) || mistake.Line != c.errorLine {
-					t.Fatalf("want an error in %s at line %d, got %v", c.errorFile, c.errorLine, err)
+			if c.mistake != "" {
+				if err == nil || !strings.Contains(err.Error(), c.mistake) {
+					t.Fatalf("want a mistake at %s, got %v", c.mistake, err)
 				}
 				return
 			}

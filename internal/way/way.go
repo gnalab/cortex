@@ -20,10 +20,8 @@ import (
 	"cortex/internal/settings"
 )
 
-// Remote is the remote that the repo's branches are pushed to.
-const Remote = "origin"
-
-// Way is a repo on its way to its remote, with its settings and its memory.
+// Way is a repo on its way to its remote, with its settings and its memory. Until ReadProject, the settings are the
+// user's alone and the memory is empty.
 type Way struct {
 	P        *output.Printer
 	Repo     *git.Repo
@@ -37,18 +35,18 @@ func Open(p *output.Printer) (*Way, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, memory, err := settings.ForRepo(repo)
+	found, err := settings.ForUser(repo)
 	if err != nil {
 		return nil, err
 	}
-	return &Way{P: p, Repo: repo, Settings: found, Memory: memory}, nil
+	return &Way{P: p, Repo: repo, Settings: found}, nil
 }
 
 // Origin is the address of the remote.
 func (w *Way) Origin() (string, error) {
-	address, err := w.Repo.Git("remote", "get-url", Remote)
+	address, err := w.Repo.Git("remote", "get-url", git.Remote)
 	if err != nil {
-		return "", errors.New("remote '" + Remote + "' not found")
+		return "", errors.New("remote '" + git.Remote + "' not found")
 	}
 	return address, nil
 }
@@ -58,8 +56,8 @@ func (w *Way) Origin() (string, error) {
 func (w *Way) Target(from *git.Repo, at string) (branch, commit string, err error) {
 	// branches the forge deleted, such as a merged pull request's, go from the remote-tracking refs too
 	fetch := []string{"fetch", "--quiet", "--prune", at}
-	if at != Remote {
-		fetch = []string{"fetch", "--quiet", "--prune", "--no-tags", at, "+refs/heads/*:" + w.Ref("*")}
+	if at != git.Remote {
+		fetch = []string{"fetch", "--quiet", "--prune", "--no-tags", at, "+refs/heads/*:" + git.Tracking("*")}
 	}
 	if _, err := from.Git(fetch...); err != nil {
 		return "", "", err
@@ -74,13 +72,20 @@ func (w *Way) Target(from *git.Repo, at string) (branch, commit string, err erro
 		}
 	}
 	if branch == "" {
-		return "", "", errors.New(Remote + " has no default branch")
+		return "", "", errors.New(git.Remote + " has no default branch")
 	}
-	commit, found := w.Repo.Resolved(w.Ref(branch))
+	commit, found := w.Repo.Resolved(git.Tracking(branch))
 	if !found {
 		return "", "", errors.New(w.Name(branch) + " not found")
 	}
 	return branch, commit, nil
+}
+
+// ReadProject adds the project's settings and finds its memory, from the remote's default branch as Target brought it.
+func (w *Way) ReadProject(branch string) error {
+	var err error
+	w.Settings, w.Memory, err = settings.AsPushed(w.Repo, branch)
+	return err
 }
 
 // Current is the branch checked out; without one, the call lacks a name, and the error shows its usage.
@@ -102,14 +107,9 @@ func NotInSession(call string) error {
 	return errors.New(call + " runs on your machine, not in a session")
 }
 
-// Ref is the remote-tracking ref of a branch.
-func (w *Way) Ref(branch string) string {
-	return "refs/remotes/" + Remote + "/" + branch
-}
-
-// Name is that ref as the owner would type it.
+// Name is the remote-tracking branch as the owner would type it.
 func (w *Way) Name(branch string) string {
-	return Remote + "/" + branch
+	return git.Remote + "/" + branch
 }
 
 // Worktree checks out a commit in a temporary folder of its own, and returns it with the function that removes it.

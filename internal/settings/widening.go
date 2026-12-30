@@ -7,27 +7,20 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"cortex/internal/git"
 	"cortex/internal/output"
 )
 
-// widening is what of a project's file widens what a session gets, or what runs outside the Nix sandbox with the
-// owner's rights.
-type widening struct {
-	Container Container `toml:"container"`
-	Repo      Repo      `toml:"repo"`
-}
-
-// widened is one setting of widening, under the warning that says what it widens, and the word for no value.
+// widened is one setting that widens what a session gets, or what runs outside the Nix sandbox with the owner's rights,
+// under the warning that says what it widens, and the word for no value.
 type widened struct {
 	heading, name, none string
 	before, after       []string
 }
 
 // ShowWidening shows whether the project's file, at the path file in repo as ProjectFile has it, gets other
-// extra_mounts, extra_packages, check or format between the revisions from and to; file empty is none.
+// extra_mounts, extra_packages, check or format between the revisions from and to; file empty is none. With a
+// mistake in it, from set nothing.
 func ShowWidening(p *output.Printer, repo *git.Repo, file, from, to string) error {
 	if file == "" {
 		return nil
@@ -36,11 +29,11 @@ func ShowWidening(p *output.Printer, repo *git.Repo, file, from, to string) erro
 	if err != nil || len(changed) == 0 {
 		return err
 	}
-	before, err := wideningAt(repo, from, file)
-	if err != nil {
+	before, err := projectAt(repo, file, from, from)
+	if _, err = ProjectMistake(err); err != nil {
 		return err
 	}
-	after, err := wideningAt(repo, to, file)
+	after, err := projectAt(repo, file, to, to)
 	if err != nil {
 		return err
 	}
@@ -69,19 +62,6 @@ func ShowWidening(p *output.Printer, repo *git.Repo, file, from, to string) erro
 		}
 	}
 	return nil
-}
-
-// wideningAt reads the file at path in revision.
-func wideningAt(repo *git.Repo, revision, path string) (widening, error) {
-	var part widening
-	content, found, err := repo.File(revision, path)
-	if err != nil || !found {
-		return part, err
-	}
-	if err := toml.Unmarshal(content, &part); err != nil {
-		return part, fmt.Errorf("%s: %w", path, err)
-	}
-	return part, nil
 }
 
 func listed(values []string, none string) string {

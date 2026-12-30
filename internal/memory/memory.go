@@ -37,38 +37,30 @@ func Find(folder string, project *git.Repo) (Memory, error) {
 	return memory, nil
 }
 
-// Saved is the revision whose state counts: dev if the repo has it, otherwise pushed. It is empty if nothing is
-// saved yet.
-func (m Memory) Saved(dev string) string {
+// In tells whether the memory is saved in repo, not in another one.
+func (m Memory) In(repo *git.Repo) bool {
+	return m.Repo != nil && m.Repo.Top == repo.Top
+}
+
+// saved is the revision whose state counts: origin's default branch as pushed; without any remote, the last commit.
+// It is empty if that branch isn't there: a commit that nobody pushed counts only where nothing can be pushed.
+func (m Memory) saved(branch string) string {
 	if m.Repo == nil {
 		return ""
 	}
-	if branch := "refs/heads/" + dev; m.Repo.Exists(branch) {
-		return branch
+	if pushed := git.Tracking(branch); m.Repo.Exists(pushed) {
+		return pushed
 	}
-	return m.pushed()
-}
-
-// pushed is the state of the current branch as pushed: where it is pushed to, or else its upstream branch; without a
-// remote, the last commit. It is empty if nothing is pushed yet.
-func (m Memory) pushed() string {
-	if remotes, _ := m.Repo.Git("remote"); remotes != "" {
-		for _, target := range []string{"@{push}", "@{upstream}"} {
-			if pushed, err := m.Repo.Git("rev-parse", "--symbolic-full-name", target); err == nil && m.Repo.Exists(pushed) {
-				return pushed
-			}
-		}
+	if remotes, err := m.Repo.Git("remote"); err != nil || remotes != "" {
 		return ""
 	}
-	if m.Repo.Exists("HEAD") {
-		return "HEAD"
-	}
-	return ""
+	return "HEAD"
 }
 
 // File returns the content of a file in the memory as saved, and the revision it came from; nil if it isn't there.
-func (m Memory) File(name, dev string) ([]byte, string, error) {
-	revision := m.Saved(dev)
+// The branch is the default branch of the remote of the memory's repo.
+func (m Memory) File(name, branch string) ([]byte, string, error) {
+	revision := m.saved(branch)
 	if revision == "" {
 		return nil, "", nil
 	}

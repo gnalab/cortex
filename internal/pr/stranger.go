@@ -208,6 +208,9 @@ func (m *proposing) show(pull theirs) error {
 		m.P.Warning(fmt.Sprintf("pull request #%d is %s", pull.Number, pull.State))
 	}
 	m.warnings(changed)
+	if err := m.project(pull.apart.Repo, pull.tree, fmt.Sprintf("#%d", pull.Number)); err != nil {
+		return err
+	}
 	if err := m.widening(pull.apart.Repo, m.onto, pull.tree); err != nil {
 		return err
 	}

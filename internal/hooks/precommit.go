@@ -33,9 +33,14 @@ func preCommit(p *output.Printer) int {
 		return 1
 	}
 	found, memory, err := settings.ForRepo(repo)
+	mistake, err := settings.ProjectMistake(err)
 	if err != nil {
 		p.Error(err)
 		return 1
+	}
+	// the commit may be the one that corrects it
+	if mistake != nil {
+		mistake.Warn(p)
 	}
 	// T is a file that became a link or the other way round
 	changed, err := repo.Paths("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=AMT")
@@ -54,9 +59,12 @@ func preCommit(p *output.Printer) int {
 			return p.Code()
 		}
 	}
-	if err := format(p, repo, found.Repo.Format, changed); err != nil {
-		p.Error(err)
-		return 1
+	// a mistake hides which formatter is the project's
+	if mistake == nil {
+		if err := format(p, repo, found.Repo.Format, changed); err != nil {
+			p.Error(err)
+			return 1
+		}
 	}
 	if p.Code() == 0 && found.Commit.Plain {
 		plainMarkdown(p, repo)
