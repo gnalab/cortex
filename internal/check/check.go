@@ -258,19 +258,14 @@ func runGitleaks(apart *git.Apart, folder string, options []string) ([]key, erro
 }
 
 func rewriteCommand(repo *git.Repo, keys []key) string {
-	apart, err := repo.ApartWithRefs()
-	if err != nil {
-		return ""
-	}
-	defer apart.Close()
-	list, _ := apart.Git(append([]string{"rev-list", "--reverse"}, unpushed...)...)
+	list, _ := repo.Git(append([]string{"rev-list", "--reverse"}, unpushed...)...)
 	for commit := range strings.Lines(list) {
 		commit = strings.TrimSuffix(commit, "\n")
 		if !slices.ContainsFunc(keys, func(found key) bool { return found.Commit == commit }) {
 			continue
 		}
 		from := commit + "~1"
-		if !apart.Exists(from) {
+		if !repo.Exists(from) {
 			from = "--root"
 		}
 		return "git rebase -i " + from

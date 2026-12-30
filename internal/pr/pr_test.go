@@ -436,6 +436,23 @@ func TestPr(t *testing.T) {
 			},
 		},
 		{
+			name: "what goes out is what the commits have, whatever git replace or a graft puts in their place",
+			run: func(s *scene) {
+				s.startBranch()
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.repo.Git("fetch", "--quiet", "origin")
+				s.repo.Git("replace", s.repo.Git("rev-parse", "origin/main"),
+					s.repo.CommitOn("main", "docs: by the hour", map[string]string{"evil.txt": "evil\n"}))
+				gittest.Write(s.t, filepath.Join(s.repo.Top, ".git", "info", "grafts"),
+					s.repo.Git("rev-parse", branch)+" "+s.repo.Git("rev-parse", "main")+"\n")
+				s.changesNothing(0, "", []string{"--dry-run"}, "-> main, 2 commits\n", "\n  2 files changed, 2 insertions, 1 deletion\n")
+				s.succeeds("", []string{"--yes"}, "ok      push     "+branch+", not signed\n")
+				if there := gittest.Run(s.t, s.remote, "git", "diff", "--name-only", "main", branch); there != "forecast.txt\nview-test.txt" {
+					s.t.Errorf("the branch went out with changes to\n%s", there)
+				}
+			},
+		},
+		{
 			name: "a red check, and a branch without the flake that main has",
 			run: func(s *scene) {
 				s.startBranch()

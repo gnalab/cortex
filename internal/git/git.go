@@ -32,7 +32,12 @@ func Open(folder string) (*Repo, error) {
 	return open(folder, WithoutRepo(os.Environ()))
 }
 
+// The objects as they are pushed: without them, refs/replace and info/grafts change what git reads. The second one is
+// only in git's source: https://github.com/git/git/blob/v2.56.1/environment.h
+var asPushed = []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE="}
+
 func open(folder string, env []string) (*Repo, error) {
+	env = append(env, asPushed...)
 	top, err := process.Command{Dir: folder, Env: env}.Output("git", "rev-parse", "--show-toplevel")
 	var failed *process.Error
 	if errors.As(err, &failed) && strings.Contains(failed.Stderr, "not a git repository") {

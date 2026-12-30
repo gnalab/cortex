@@ -409,6 +409,16 @@ Severity: nit
 			},
 		},
 		{
+			name: "Claude reads the commits as they are, whatever git replace puts in their place",
+			run: func(s *scene) {
+				s.startBranch()
+				s.repo.Git("replace", s.repo.Git("rev-parse", branch+":stats.py"), s.repo.Git("rev-parse", branch+":stats_test.py"))
+				gittest.StandIn(s.t, "claude", `git show HEAD:stats.py >&2; exit 1`)
+				s.setCommand("sh -c")
+				s.review(1, nil, "\n  best = 0\n")
+			},
+		},
+		{
 			name: "a dry run shows a command that does the same when typed",
 			run: func(s *scene) {
 				s.startBranch()

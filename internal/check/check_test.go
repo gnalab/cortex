@@ -405,6 +405,21 @@ Ends with 1 if a check fails or a key is found.
 			code:     1,
 		},
 		{
+			name:  "the project's settings on main and what the check sees, whatever git replace puts in their place",
+			check: "echo the user has no say",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				const file = ".claude/cortex.toml"
+				repo.Commit("chore: a check", map[string]string{file: "[repo]\ncheck = \"git show HEAD:README.md\"\n"})
+				repo.Git("push", "--quiet", "origin", "main")
+				for path, content := range map[string]string{file: "[repo]\ncheck = \"echo another check\"\n", "README.md": "replaced\n"} {
+					gittest.Write(t, filepath.Join(repo.Top, "other"), content)
+					repo.Git("replace", repo.Git("rev-parse", "HEAD:"+path), repo.Git("hash-object", "-w", "other"))
+				}
+				return nil
+			},
+			contains: []string{"ok      checks   git show HEAD:README.md\n\n  # weather\n"},
+		},
+		{
 			name:  "a file called HEAD, and more merges of three and pushed branches than a command line can name",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {

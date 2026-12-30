@@ -87,7 +87,6 @@ func (r *Repo) Apart() (*Apart, error) {
 	return a, nil
 }
 
-// in the repo itself, refs/replace and info/grafts can change what belongs to a range of commits
 func (r *Repo) ApartWithRefs() (*Apart, error) {
 	head, err := r.Git("rev-parse", "--verify", "HEAD")
 	if err != nil {
