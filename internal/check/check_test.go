@@ -258,6 +258,19 @@ Ends with 1 if a check fails or a key is found.
 			code:     1,
 		},
 		{
+			name:  "keys in files that git takes for binary, behind a NUL and in a line of 1 MiB",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: binary", map[string]string{"weather.db": "a\x00\n" + gittest.LeakedKey,
+					"rain.db": strings.Repeat("\x00\xff\r", 1<<20/3) + " " + gittest.LeakedKey})
+				leaked := repo.Git("rev-parse", "HEAD")
+				return []string{"\n  " + leaked[:7] + " weather.db:2  aws-access-token\n", "\n  " + leaked[:7] + " rain.db:1  aws-access-token\n",
+					"\nhint:  git rebase -i " + leaked + "~1\n"}
+			},
+			contains: []string{"failed  keys     2 leaks found\n"},
+			code:     1,
+		},
+		{
 			name:  "a key that only a merge brings, in a conflict",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
@@ -316,10 +329,12 @@ Ends with 1 if a check fails or a key is found.
 				repo.Git("switch", "--quiet", "main")
 				repo.Commit("feat: binary", map[string]string{"aws.txt": gittest.LeakedKey + "\x00\n"})
 				repo.Git("merge", "--quiet", "--no-commit", gittest.Branch)
+				binary := repo.Git("rev-parse", "HEAD")
 				repo.Commit("merge", map[string]string{"aws.txt": gittest.LeakedKey})
-				return []string{"\n  " + repo.Git("rev-parse", "HEAD")[:7] + " aws.txt:1  aws-access-token\n"}
+				return []string{"\n  " + binary[:7] + " aws.txt:1  aws-access-token\n",
+					"\n  " + repo.Git("rev-parse", "HEAD")[:7] + " aws.txt:1  aws-access-token\n"}
 			},
-			contains: []string{"failed  keys     1 leak found\n"},
+			contains: []string{"failed  keys     2 leaks found\n"},
 			code:     1,
 		},
 		{

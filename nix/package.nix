@@ -8,9 +8,12 @@
   src,
 }:
 let
+  # nixpkgs leaves out the regex engine of gitleaks' own releases, without which a large file takes many times as long:
+  # https://github.com/gitleaks/gitleaks/blob/v8.30.1/.goreleaser.yml
+  fastGitleaks = gitleaks.overrideAttrs { tags = [ "gore2regex" ]; };
   path = lib.makeBinPath [
     git
-    gitleaks
+    fastGitleaks
   ];
 in
 buildGoModule {
@@ -23,7 +26,7 @@ buildGoModule {
   nativeBuildInputs = [ makeBinaryWrapper ];
   nativeCheckInputs = [
     git
-    gitleaks
+    fastGitleaks
   ];
 
   postInstall = ''

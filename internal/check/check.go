@@ -226,7 +226,7 @@ var unread = regexp.MustCompile(`(?m)^\S+ (?:(?:ERR|FTL) (.+)|DBG command aborte
 func runGitleaks(apart *git.Apart, folder string, options []string) ([]key, error) {
 	report := filepath.Join(apart.Top, "keys.json")
 	command := []string{"gitleaks", "git", "--no-banner", "--redact", "--log-level", "debug",
-		"--log-opts", strings.Join(options, " "),
+		"--log-opts", "--text " + strings.Join(options, " "),
 		"--report-format", "json", "--report-path", report, "."}
 	for i, word := range command {
 		command[i] = process.Quote(word)
