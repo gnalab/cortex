@@ -109,9 +109,6 @@ func write(t *testing.T, message string) string {
 func editor(t *testing.T, message string) string {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "editor")
-	content := "#!/bin/sh\n{ cat " + write(t, message) + "; cat \"$1\"; } > \"$1.new\" && mv \"$1.new\" \"$1\"\n"
-	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	gittest.Script(t, script, "{ cat "+write(t, message)+"; cat \"$1\"; } > \"$1.new\" && mv \"$1.new\" \"$1\"")
 	return script
 }

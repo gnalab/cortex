@@ -34,6 +34,11 @@ func OnInterrupt(last func()) {
 func Temporary(remove func()) (done func()) {
 	interrupts.Lock()
 	defer interrupts.Unlock()
+	return register(remove)
+}
+
+// the caller holds the lock
+func register(remove func()) (done func()) {
 	listen()
 	number := interrupts.next
 	interrupts.next++

@@ -14,6 +14,8 @@ import (
 	"cortex/internal/gittest"
 )
 
+const GitHubHost = "github.com"
+
 type GitHub struct {
 	t        *testing.T
 	BareRepo string
@@ -23,6 +25,14 @@ type GitHub struct {
 	page      string
 	mutex     sync.Mutex
 	pulls     map[int]forge.PullRequest
+}
+
+// for this test, the API of the host is at that address
+func SetAPI(t *testing.T, host, address string) {
+	t.Helper()
+	former := forge.APIs[host]
+	forge.APIs[host] = address
+	t.Cleanup(func() { forge.APIs[host] = former })
 }
 
 func NewGitHub(t *testing.T, owner, repo string) *GitHub {
@@ -54,11 +64,12 @@ func NewGitHub(t *testing.T, owner, repo string) *GitHub {
 	server := httptest.NewServer(mux)
 	g.Address = address + "/" + owner + "/" + repo
 	g.page = server.URL + "/" + owner + "/" + repo
-	formerAddress, formerAPI := forge.GitHubAddress, forge.GitHubAPI
-	forge.GitHubAddress, forge.GitHubAPI = address, server.URL
+	SetAPI(t, GitHubHost, server.URL)
+	former := forge.GitHubAddress
+	forge.GitHubAddress = address
 	t.Cleanup(func() {
 		server.Close()
-		forge.GitHubAddress, forge.GitHubAPI = formerAddress, formerAPI
+		forge.GitHubAddress = former
 	})
 	return g
 }

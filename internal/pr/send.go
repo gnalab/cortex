@@ -18,12 +18,12 @@ func (m *proposing) follow(s *sending, commit string) (*way.Follow, error) {
 }
 
 func (m *proposing) nothingNew(s *sending) bool {
-	return s.outgoing == s.remoteCommit && (m.forgejo == nil || s.open != nil && s.words == openMessage(s.open))
+	return s.outgoing == s.remoteCommit && (m.api == nil || s.open != nil && s.words == openMessage(s.open))
 }
 
 func (m *proposing) action(s *sending) string {
 	switch {
-	case m.forgejo == nil:
+	case m.api == nil:
 		return "push to " + m.pushPlace.name + "/" + s.branch
 	case s.open != nil:
 		return fmt.Sprintf("update pull request #%d", s.open.Number)
@@ -37,7 +37,7 @@ func capitalized(phrase string) string {
 
 func (m *proposing) requestShown(s *sending) []string {
 	switch {
-	case m.forgejo == nil:
+	case m.api == nil:
 		return nil
 	case s.open != nil:
 		return []string{fmt.Sprintf("then pull request #%d updated", s.open.Number)}
@@ -45,12 +45,15 @@ func (m *proposing) requestShown(s *sending) []string {
 	return []string{"then a pull request into " + m.target}
 }
 
-// prints why, which a dry run calls it for
-func (m *proposing) skipsRequest() bool {
-	if m.forgejo == nil {
+// page is "" in a dry run as well, since the branch isn't on the forge yet
+func (m *proposing) skipsRequest(page string) {
+	switch {
+	case m.api != nil:
+	case page == "":
 		m.P.Skipped(Name, m.noForge)
+	default:
+		m.P.SkippedAt(Name, "open it at "+page, m.noForge)
 	}
-	return m.forgejo == nil
 }
 
 func (s *sending) lease(expected string) []string {
@@ -82,10 +85,12 @@ func (m *proposing) send(s *sending) error {
 		return err
 	}
 	pushed := s.outgoing != s.remoteCommit
+	var answer []string
 	if pushed {
 		// without a commit after the colon, the branch must not be there yet
-		push := append([]string{"push", "--no-follow-tags"}, s.lease(s.remoteCommit)...)
-		if _, err := m.pushPlace.git.Git(append(push, m.pushPlace.at, s.outgoing+":refs/heads/"+s.branch)...); err != nil {
+		push := append([]string{"--no-follow-tags"}, s.lease(s.remoteCommit)...)
+		push = append(push, m.pushPlace.at, s.outgoing+":refs/heads/"+s.branch)
+		if answer, err = m.pushPlace.git.Push(push...); err != nil {
 			return err
 		}
 		detail, err := m.pushDetail(s)
@@ -101,7 +106,17 @@ func (m *proposing) send(s *sending) error {
 			return err
 		}
 	}
-	return m.pullRequest(s, pushed)
+	if m.api != nil {
+		if err := m.pullRequest(s, pushed); !m.goesOnWithout(err) {
+			return err
+		}
+	}
+	page := m.origin.RequestPage(m.target, s.branch)
+	if page == "" {
+		page = m.origin.PrintedRequestPage(answer)
+	}
+	m.skipsRequest(page)
+	return nil
 }
 
 func (m *proposing) pushDetail(s *sending) (string, error) {
@@ -120,15 +135,12 @@ func (m *proposing) pushDetail(s *sending) (string, error) {
 }
 
 func (m *proposing) pullRequest(s *sending, pushed bool) error {
-	if m.skipsRequest() {
-		return nil
-	}
 	if s.open == nil {
-		pull, err := m.forgejo.Open(m.forgejo.Head(m.pushPlace.fullName, s.branch), m.target, s.words.title, s.words.text)
+		pull, err := m.api.Open(m.api.Head(m.pushPlace.fullName, s.branch), m.target, s.words.title, s.words.text)
 		if err != nil {
 			return err
 		}
-		m.P.Ok(Name, pull.URL)
+		m.P.OkAt(Name, pull.URL)
 		return nil
 	}
 	state := "unchanged"
@@ -136,11 +148,11 @@ func (m *proposing) pullRequest(s *sending, pushed bool) error {
 		state = "updated"
 	}
 	if s.words != openMessage(s.open) {
-		if err := m.forgejo.Edit(s.open.Number, s.words.title, s.words.text); err != nil {
+		if err := m.api.Edit(s.open.Number, s.words.title, s.words.text); err != nil {
 			return err
 		}
 		state = "updated"
 	}
-	m.P.Ok(Name, s.open.URL+", "+state)
+	m.P.OkAt(Name, s.open.URL+", "+state)
 	return nil
 }

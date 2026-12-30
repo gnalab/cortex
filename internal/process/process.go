@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 )
 
 type Error struct {
@@ -38,26 +39,42 @@ func Set(env []string, name, value string) []string {
 type Command struct {
 	Dir string
 	Env []string
+	// only Output and Outputs know these two; for what must not be an argument, which every user of the machine can read
+	Input string
+	// 0 is none; with one, the program has no terminal either
+	TimeLimit time.Duration
 }
 
 func (c Command) Output(name string, arguments ...string) (string, error) {
+	output, _, err := c.Outputs(name, arguments...)
+	return output, err
+}
+
+func (c Command) Outputs(name string, arguments ...string) (output, messages string, err error) {
 	command := c.command(name, arguments...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	err := run(command)
+	if c.Input != "" {
+		command.Stdin = strings.NewReader(c.Input)
+	}
+	if c.TimeLimit > 0 {
+		err = runApart(command, c.TimeLimit)
+	} else {
+		err = run(command)
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		words := []string{name}
 		for _, argument := range arguments {
 			words = append(words, Quote(argument))
 		}
-		return stdout.String(), &Error{
+		return stdout.String(), stderr.String(), &Error{
 			Command: strings.Join(words, " "),
 			Code:    exit.ExitCode(),
 			Stderr:  strings.TrimSpace(stderr.String()),
 		}
 	}
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
 }
 
 // an exit code other than 0 is no error

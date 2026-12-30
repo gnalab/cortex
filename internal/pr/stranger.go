@@ -73,6 +73,13 @@ func (m *proposing) stranger(name string, number int) error {
 		return way.NotInSession("cortex pr " + name)
 	case m.Repo.Exists("refs/heads/" + name):
 		return errors.New(name + " is both a branch and a pull request number")
+	}
+	if err := m.locate(); err != nil {
+		return err
+	}
+	switch {
+	case m.origin.OnGitHub():
+		return fmt.Errorf("%s is on GitHub, so #%d can be merged there", git.Remote, number)
 	case m.Settings.PR.Others == "":
 		return errors.New("a number needs pr.others, the forge where others open pull requests")
 	case !m.P.Asks && !m.dryRun:
@@ -106,7 +113,7 @@ func (m *proposing) stranger(name string, number int) error {
 	}
 	var commands []string
 	if m.dryRun {
-		m.skipsRequest()
+		m.skipsRequest("")
 		commands = append(m.mergeShown(pull), m.pushShown(s))
 		commands = append(commands, m.requestShown(s)...)
 	}

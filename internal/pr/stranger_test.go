@@ -53,11 +53,8 @@ func (s *scene) editor(texts ...string) string {
 		gittest.Write(s.t, filepath.Join(folder, fmt.Sprint(i)), text)
 	}
 	program, given := filepath.Join(folder, "editor"), filepath.Join(folder, "given")
-	gittest.Write(s.t, program, fmt.Sprintf("#!/bin/sh\ncd %q\ncat \"$1\" >> given\n"+
-		"for text in 0 1 2; do if test -e $text; then mv $text \"$1\"; exit; fi; done\nexit 1\n", folder))
-	if err := os.Chmod(program, 0o755); err != nil {
-		s.t.Fatal(err)
-	}
+	gittest.Script(s.t, program, fmt.Sprintf("cd %q\ncat \"$1\" >> given\n"+
+		"for text in 0 1 2; do if test -e $text; then mv $text \"$1\"; exit; fi; done\nexit 1", folder))
 	s.t.Setenv("GIT_EDITOR", program)
 	return given
 }

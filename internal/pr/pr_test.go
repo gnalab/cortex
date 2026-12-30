@@ -4,6 +4,7 @@ package pr_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -18,7 +19,10 @@ import (
 )
 
 const (
-	branch    = gittest.Branch
+	branch = gittest.Branch
+	// of the first commit in startBranch
+	title     = "feat(view): show five days"
+	body      = "- A forecast for five days."
 	forecast  = "one\ntwo\nthree\n"
 	checkRuns = `check = 'touch "$RAN"'`
 	usage     = "usage: cortex pr [<branch> | <pull request number>] [<options>]\n"
@@ -77,12 +81,9 @@ func (s *scene) enterSession() {
 func (s *scene) signing() string {
 	s.t.Helper()
 	program, broken := filepath.Join(os.Getenv("HOME"), "gpg"), filepath.Join(os.Getenv("HOME"), "broken")
-	gittest.Write(s.t, program, "#!/bin/sh\ncat > /dev/null\nif test -e "+broken+"; then echo 'no such key' >&2; exit 1; fi\n"+
+	gittest.Script(s.t, program, "cat > /dev/null\nif test -e "+broken+"; then echo 'no such key' >&2; exit 1; fi\n"+
 		"date '+signature made at %N' >&2\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho\necho signed\n"+
-		"echo '-----END PGP SIGNATURE-----'\n")
-	if err := os.Chmod(program, 0o755); err != nil {
-		s.t.Fatal(err)
-	}
+		"echo '-----END PGP SIGNATURE-----'")
 	s.repo.Git("config", "--global", "gpg.program", program)
 	s.repo.Git("config", "--global", "commit.gpgSign", "true")
 	return broken
@@ -90,11 +91,7 @@ func (s *scene) signing() string {
 
 func (s *scene) hook(name, command string) {
 	s.t.Helper()
-	path := filepath.Join(s.repo.Top, ".git", "hooks", name)
-	gittest.Write(s.t, path, "#!/bin/sh\n"+command+"\n")
-	if err := os.Chmod(path, 0o755); err != nil {
-		s.t.Fatal(err)
-	}
+	gittest.Hook(s.t, filepath.Join(s.repo.Top, ".git"), name, command)
 }
 
 func (s *scene) startBranch() {
@@ -156,6 +153,85 @@ func (s *scene) run(answer string, arguments ...string) (string, int) {
 	text, code := gittest.Answer(pr.Run, strings.NewReader(answer), arguments...)
 	s.noToken(text)
 	return text, code
+}
+
+type failure struct {
+	forgetest.Failure
+	reason string
+}
+
+// origin is on the host, and git has a key for it
+func (s *scene) withKeyFromGit(host, query string, failures []failure) {
+	s.t.Helper()
+	s.startBranch()
+	origin := s.forgejo.At(host)
+	s.repo.Git("remote", "set-url", "origin", origin)
+	s.setTable("forge", "")
+	helper, asked := forgetest.Helper(s.t, "owner")
+	s.repo.Git("config", "--global", "credential.https://"+host+".helper", helper)
+	called := filepath.Join(s.t.TempDir(), "called")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	gittest.StandIn(s.t, "git", fmt.Sprintf("echo \"$*\" >> %q\nexec %s \"$@\"", called, git))
+
+	file := filepath.Join(s.t.TempDir(), "pr-text.md")
+	page := "open it at https://" + host + "/owner/weather/compare/main..." + branch + query + "\n                 "
+	fail := func(method string, arguments ...string) {
+		s.t.Helper()
+		for i, failure := range failures {
+			gittest.Write(s.t, file, fmt.Sprintf("Show %d days\n", i))
+			s.repo.Commit("docs: a note", nil)
+			s.forgejo.Fails = map[string]forgetest.Failure{method: failure.Failure}
+			text := s.succeeds("", append([]string{"--yes"}, arguments...), "ok      push     "+branch+", not signed\nskipped pr       "+page)
+			if !strings.HasSuffix(text, failure.reason+"\n") {
+				s.t.Errorf("%s %+v:\n%s", method, failure, text)
+			}
+		}
+		s.forgejo.Fails = nil
+	}
+	fail("GET")
+	s.forgejo.Fails = map[string]forgetest.Failure{"GET": failures[0].Failure}
+	s.repo.Commit("docs: a note", nil)
+	s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "skipped pr       "+host+" refused the key from git\n"), "open it at")
+	fail("POST")
+
+	s.changesNothing(1, "n\n", nil, "  "+title+"\n  "+body+"\n  2 files changed", "Open a pull request into main? [y/N] ")
+	s.succeeds("y\n", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
+	s.proposed(1, s.remote, branch, title, body)
+	fail("PATCH", "--text", file)
+	s.succeeds("", []string{"--yes", "--text", file}, "/pulls/1, updated\n")
+	s.proposed(1, s.remote, branch, fmt.Sprintf("Show %d days", len(failures)-1), "")
+	s.forgejo.Rename("owner/climate")
+	s.changesNothing(0, "", nil, page+"owner/weather has moved, and origin still has its old address\n")
+	s.forgejo.Rename("owner/weather")
+	if calls, _ := os.ReadFile(called); !strings.Contains(string(calls), "credential fill") || strings.Contains(string(calls), forgetest.TokenPrefix) {
+		s.t.Errorf("git was called with\n%s", calls)
+	}
+
+	// the key of a setting comes first, and what goes wrong with it is an error
+	os.Remove(asked)
+	s.setTable("forge", fmt.Sprintf("url = \"https://%s\"\ntoken_file = %q", host, s.forgejo.TokenFile))
+	s.changesNothing(0, "", nil, "/pulls/1, unchanged\n")
+	s.forgejo.Fails = map[string]forgetest.Failure{"GET": failures[0].Failure}
+	s.changesNothing(1, "", nil, "error: the forge refused the token (forge.token_file)\n")
+	s.forgejo.Fails = map[string]forgetest.Failure{"GET": {Status: 403, Body: `{"message":"not this one"}`}}
+	gittest.ContainsWrapped(s.t, s.changesNothing(1, "", nil), "error: GET /repos/owner/weather/pulls?", " returned 403: not this one\n")
+	// and a session is never given the user's own
+	s.forgejo.Fails = nil
+	s.setTable("forge", "")
+	s.setTable("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
+	s.t.Setenv(hooks.ProjectVariable, s.repo.Top)
+	s.changesNothing(0, "", nil, page+"forge.url not set\n")
+	s.setTable("forge", fmt.Sprintf("url = \"https://%s\"", host))
+	s.setTable("session", "token_file = \"~/none\"")
+	s.changesNothing(1, "", nil, "error: no token in ", " (session.token_file)\n")
+	if _, err := os.Stat(asked); err == nil {
+		s.t.Errorf("git was asked for a key")
+	}
+	os.Unsetenv(hooks.ProjectVariable)
+	s.setTable("forge", "")
 }
 
 func (s *scene) noToken(text string) {
@@ -240,7 +316,6 @@ func TestMain(m *testing.M) {
 }
 
 func TestPr(t *testing.T) {
-	const title, body = "feat(view): show five days", "- A forecast for five days."
 	cases := []struct {
 		name string
 		run  func(s *scene)
@@ -331,16 +406,25 @@ func TestPr(t *testing.T) {
 			},
 		},
 		{
+			name: "an address that is wider than a row stays whole",
+			run: func(s *scene) {
+				s.startBranch()
+				s.forgejo.URL += "/" + strings.Repeat("below-a-long-path/", 6)
+				s.succeeds("", []string{"--yes"}, "\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
+				s.succeeds("", nil, "\nok      pr       "+s.forgejo.URL+"/pulls/1, unchanged\n")
+			},
+		},
+		{
 			name: "what fails after the push: the forge refuses the pull request, or git refuses to move the branch, whose files go back",
 			run: func(s *scene) {
 				s.startBranch()
-				s.forgejo.OpenFails = true
+				s.forgejo.Fails = map[string]forgetest.Failure{"POST": {Status: 422, Body: `{"message":"not this one"}`}}
 				text, code := s.run("", "--yes")
 				gittest.Contains(s.t, text, "ok      push     "+branch+", not signed\n\nerror: POST /repos/owner/weather/pulls returned 422: not this one\n")
 				if code != 1 {
 					s.t.Errorf("exit %d:\n%s", code, text)
 				}
-				s.forgejo.OpenFails = false
+				s.forgejo.Fails = nil
 				s.succeeds("y\n", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
 
 				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
@@ -845,6 +929,156 @@ func TestPr(t *testing.T) {
 			},
 		},
 		{
+			name: "on a known forge it shows the link, on the first push and later, and in a dry run only the reason",
+			run: func(s *scene) {
+				gittest.StandIn(s.t, "ssh", `echo "hostname ssh.github.com"`)
+				s.startBranch()
+				for _, c := range []struct{ host, fullName, forgeURL, page, reason string }{
+					{"github.com", "me/weather", "", "https://github.com/me/weather/compare/main..." + branch + "?expand=1", "git has no key for github.com"},
+					{"github-work", "me/weather", s.forgejo.URL, "https://github.com/me/weather/compare/main..." + branch + "?expand=1", "git has no key for github.com"},
+					{"gitlab.com", "group/sub/weather", "", "https://gitlab.com/group/sub/weather/-/merge_requests/new?merge_request%5Bsource_branch%5D=feat%2Fforecast-view",
+						"cortex doesn't open pull requests on gitlab.com yet"},
+					{"codeberg.org", "me/weather", "", "https://codeberg.org/me/weather/compare/main..." + branch, "git has no key for codeberg.org"},
+					{"codeberg.org", "me/weather", s.forgejo.URL, "https://codeberg.org/me/weather/compare/main..." + branch, "git has no key for codeberg.org"},
+				} {
+					s.repo.Git("remote", "set-url", "origin", forgetest.SSH(s.t, c.host, c.fullName, s.remote))
+					s.setTable("forge", fmt.Sprintf("url = %q", c.forgeURL))
+					s.repo.Commit("docs: "+c.host, nil)
+					s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "\n\nskipped pr       "+c.reason+"\n\n  git push "), "open it at")
+					shown := "skipped pr       open it at " + c.page + "\n                 " + c.reason + "\n"
+					s.succeeds("y\n", nil, "\n\nPush to origin/"+branch+"? [y/N] ", "\nok      push     "+branch+", not signed\n"+shown)
+					s.changesNothing(0, "", nil, "\nskipped push     already up to date\n"+shown)
+				}
+				if s.forgejo.WriteCount() > 0 {
+					s.t.Errorf("the Forgejo at forge.url was written to")
+				}
+			},
+		},
+		{
+			name: "on Codeberg with the key that git has, and without a pull request whatever goes wrong with it",
+			run: func(s *scene) {
+				const none = "codeberg.org doesn't answer"
+				s.withKeyFromGit("codeberg.org", "", []failure{
+					{forgetest.Failure{Status: 401, Body: `{"message":"access token does not exist"}`}, "codeberg.org refused the key from git"},
+					{forgetest.Failure{Status: 404, Body: `{"message":"The target couldn't be found."}`}, "codeberg.org refused the key from git"},
+					{forgetest.Failure{Status: 409, Body: `{"message":"it exists already","errors":["a detail"]}`}, "                 it exists already"},
+					{forgetest.Failure{Status: 418}, " returned 418"},
+					{forgetest.Failure{Status: 504, Body: "<html>Gateway Time-out</html>"}, none},
+					{forgetest.Failure{}, none},
+				})
+			},
+		},
+		{
+			name: "on GitHub the same, with its own errors, and a list of more than one page",
+			run: func(s *scene) {
+				s.withKeyFromGit("github.com", "?expand=1", []failure{
+					{forgetest.Failure{Status: 401, Body: `{"message":"Bad credentials"}`}, "github.com refused the key from git"},
+					{forgetest.Failure{Status: 403, Body: `{"message":"Resource not accessible by personal access token"}`}, "                 Resource not accessible by personal access token"},
+					{forgetest.Failure{Status: 422, Body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"No commits between main and it"}]}`},
+						"                 Validation Failed: No commits between main and it"},
+					{forgetest.Failure{Status: 422, Body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"head","code":"invalid"}]}`},
+						"                 Validation Failed: head invalid"},
+					{forgetest.Failure{}, "github.com doesn't answer"},
+				})
+				if asked := s.forgejo.Asked; asked.Get("head") != "owner:"+branch || asked.Get("per_page") != "50" {
+					s.t.Errorf("the list was asked with %v", asked)
+				}
+				s.changesNothing(1, "", []string{"14"}, "error: origin is on GitHub, so #14 can be merged there\n")
+
+				s.repo.Git("switch", "--quiet", "--no-track", "-c", "feat/hours", "main")
+				s.repo.Commit("feat: hours", nil)
+				s.repo.Git("push", "--quiet", "origin", "feat/hours")
+				for i := range 60 {
+					s.forgejo.Propose("feat/hours", fmt.Sprintf("release-%d", i), "Hours")
+				}
+				s.forgejo.Propose("feat/hours", "main", "feat: hours")
+				s.succeeds("", []string{"--yes"}, "/pulls/62, unchanged\n")
+			},
+		},
+		{
+			name: "on an unknown host the link comes from the answer to the push, and only one that opens a pull request there",
+			run: func(s *scene) {
+				s.startBranch()
+				s.setTable("forge", "")
+				s.repo.Git("remote", "set-url", "origin", forgetest.SSH(s.t, "git.example.org", "me/weather", s.remote))
+				answer := filepath.Join(s.remote, "answer")
+				gittest.Hook(s.t, s.remote, "post-receive", "cat answer >&2")
+				s.hook("pre-push", "echo https://git.example.org/me/weather/compare/local >&2")
+				const own = "https://git.example.org/me/weather"
+				for _, c := range []struct{ answer, page string }{
+					{"\nCreate a pull request for 'b' on GitHub by visiting:\n     " + own + "/pull/new/b\n\n", own + "/pull/new/b"},
+					{"\nCreate a new pull request for 'b':\n  " + own + "/compare/main...b\n\n", own + "/compare/main...b"},
+					{"\nTo create a merge request for b, visit:\n  " + own + "/-/merge_requests/new?merge_request%5Bsource_branch%5D=b\n\n",
+						own + "/-/merge_requests/new?merge_request%5Bsource_branch%5D=b"},
+					{"\nCreate pull request for b:\n  " + own + "/pull-requests/new?source=b&t=1\n\n", own + "/pull-requests/new?source=b&t=1"},
+					{"https://GIT.example.org:8443/forge/Me/weather/compare/b\r\n", "https://GIT.example.org:8443/forge/Me/weather/compare/b"},
+					{own + "/security/dependabot\nhttps://example.org/me/weather/compare/b\n" + own + "/compare/b\n", own + "/compare/b"},
+
+					// the original project of a fork
+					{"\nCreate a new pull request for 'b':\n  https://git.example.org/original/weather/compare/main...me:b\n\n", ""},
+					{"https://git.example.org/me/weather-report/compare/b\nhttps://git.example.org/some/weather/compare/b\n", ""},
+					{"https://git.example.org/original/weather/compare/me/weather/compare/b\n", ""},
+					{"", ""},
+					{"Visit the existing pull request:\n  " + own + "/pulls/7\n", ""},
+					{"http://git.example.org/me/weather/compare/b\n", ""},
+					{"https://git.example.org.evil.example/me/weather/compare/b\n", ""},
+					{"https://evil.example/https://git.example.org/me/weather/compare/b\n", ""},
+					{"https://me@git.example.org/me/weather/compare/b\n", ""},
+					{"https://me:a-password@git.example.org/me/weather/compare/b\n", ""},
+					{"https://git.example.org@evil.example/me/weather/compare/b\n", ""},
+					{"https://evil.example\\@git.example.org/me/weather/compare/b\n", ""},
+					{"https://git.example.org\\.evil.example/me/weather/compare/b\n", ""},
+					{own + "/compare/../../../logout\n", ""},
+					{own + "/compare/%2e%2e/%2E%2E/settings\n", ""},
+					{own + "/compare/x%2F..%2F..%2F..%2Flogout\n", ""},
+					{own + "/compare/..\\..\\..\\logout\n", ""},
+					{own + "/compare\n", ""},
+					{"https://git.example.org/compare/b\n", ""},
+					{own + "/compare/b and more\n", ""},
+					{"visit " + own + "/compare/b\n", ""},
+					{own + "/compare/b\x1b[2K\n", ""},
+					{own + "/compare/\x1b[31mb\x1b[0m\n", ""},
+					{own + "/compare/\x1b]8;;https://evil.example\x1b\\b\n", ""},
+					{own + "/compare/b\x07\n", ""},
+					{own + "/compare/\u202eb\n", ""},
+					{"https://git.e\u0445ample.org/me/weather/compare/b\n", ""},
+				} {
+					gittest.Write(s.t, answer, c.answer)
+					s.repo.Commit("docs: a note", nil)
+					want := "forge.url not set\n"
+					if c.page != "" {
+						want = "open it at " + c.page + "\n                 " + want
+					}
+					text, code := s.run("", "--yes")
+					if _, after, _ := strings.Cut(text, "ok      push     "+branch+", not signed\n"); code != 0 || after != "skipped pr       "+want {
+						s.t.Errorf("exit %d after the answer %q:\n%q", code, c.answer, text)
+					}
+				}
+				// nothing is pushed, so nothing is answered
+				const none = "skipped pr       forge.url not set\n"
+				gittest.Write(s.t, answer, own+"/compare/b\n")
+				s.changesNothing(0, "", nil, "skipped push     already up to date\n"+none)
+
+				// over HTTPS origin has the path below which the forge lies, and one name alone doesn't say whose repo it is
+				for _, c := range []struct{ fullName, answer, page string }{
+					{"forge/me/weather", "https://git.example.org/forge/me/weather/compare/b", "open it at https://git.example.org/forge/me/weather/compare/b\n"},
+					{"forge/me/weather", "https://git.example.org/other/me/weather/compare/b", "forge.url not set\n"},
+					{"weather", "https://git.example.org/original/weather/compare/b", "forge.url not set\n"},
+				} {
+					s.repo.Git("remote", "set-url", "origin", forgetest.SSH(s.t, "git.example.org", c.fullName, s.remote))
+					gittest.Write(s.t, answer, c.answer+"\n")
+					s.repo.Commit("docs: a note", nil)
+					s.succeeds("", []string{"--yes"}, "not signed\nskipped pr       "+c.page)
+				}
+
+				// a repo on this machine has no host, and neither has this address
+				s.repo.Git("remote", "set-url", "origin", s.remote)
+				gittest.Write(s.t, answer, "https:///me/weather/compare/b\n")
+				s.repo.Commit("docs: a note", nil)
+				s.succeeds("", []string{"--yes"}, "not signed\n"+none)
+			},
+		},
+		{
 			name: "in a session: over HTTPS into the fork, without a question or a signature",
 			run: func(s *scene) {
 				s.enterSession()
@@ -947,6 +1181,13 @@ func TestPr(t *testing.T) {
 				s.changesNothing(1, "", yes, "error: forge.url is not set, and session.fork needs it\n")
 				s.setTable("forge", `url = "https://forge.example.org"`)
 				s.changesNothing(1, "", yes, "error: origin is on another host than forge.url, and session.fork needs the forge\n")
+				for _, host := range []string{"github.com", "gitlab.com"} {
+					s.repo.Git("remote", "set-url", "origin", "https://"+host+"/me/weather.git")
+					for _, url := range []string{"", "https://" + host} {
+						s.setTable("forge", fmt.Sprintf("url = %q", url))
+						s.changesNothing(1, "", yes, "error: session.fork doesn't work on "+host+"\n")
+					}
+				}
 				if _, err := os.Stat(s.ran); err == nil {
 					s.t.Errorf("the checks ran")
 				}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cortex/internal/process"
 )
@@ -95,13 +96,57 @@ const passwordHelper = `!f() { test "$1" = get && printf 'username=cortex\npassw
 func (r *Repo) WithPassword(origin, password string) *Repo {
 	// the empty helper removes all others, so none of them hears of the password
 	return r.withConfig("credential.helper", "").withConfig("credential."+origin+".helper", passwordHelper).
-		WithVariable(passwordVariable, password).WithVariable("GIT_TERMINAL_PROMPT", "0").WithVariable("GIT_ASKPASS", "")
+		WithVariable(passwordVariable, password).withoutAsking()
+}
+
+// an empty GIT_ASKPASS switches off core.askPass and SSH_ASKPASS as well
+func (r *Repo) withoutAsking() *Repo {
+	return r.WithVariable("GIT_TERMINAL_PROMPT", "0").WithVariable("GIT_ASKPASS", "")
+}
+
+// a helper may refresh its token over the network first, or wait for someone
+const credentialTimeLimit = 10 * time.Second
+
+// false if git has none for the address, or only after asking; a helper that asks by itself is told not to:
+// https://git-scm.com/docs/git-config#Documentation/git-config.txt-credentialinteractive
+// https://github.com/git-ecosystem/git-credential-manager/blob/main/docs/environment.md#GCM_INTERACTIVE
+func (r *Repo) Credential(address string) (user, password string, found bool) {
+	quiet := r.withConfig("credential.interactive", "false").withoutAsking().WithVariable("GCM_INTERACTIVE", "never")
+	answer, err := process.Command{Dir: r.Top, Env: quiet.env, Input: "url=" + address + "\n\n", TimeLimit: credentialTimeLimit}.
+		Output("git", "credential", "fill")
+	if err != nil {
+		return "", "", false
+	}
+	for line := range strings.Lines(answer) {
+		switch name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "="); name {
+		case "username":
+			user = value
+		case "password":
+			password = value
+		}
+	}
+	return user, password, password != ""
 }
 
 // the output comes without its final line break
 func (r *Repo) Git(arguments ...string) (string, error) {
 	output, err := process.Command{Dir: r.Top, Env: r.env}.Output("git", arguments...)
 	return strings.TrimSuffix(output, "\n"), withCommandShown(err, arguments)
+}
+
+// DISPLAY_PREFIX in https://github.com/git/git/blob/v2.56.1/sideband.c
+const remotePrefix = "remote: "
+
+func (r *Repo) Push(arguments ...string) (answer []string, err error) {
+	arguments = append([]string{"push"}, arguments...)
+	_, messages, err := process.Command{Dir: r.Top, Env: r.env}.Outputs("git", arguments...)
+	for _, line := range strings.FieldsFunc(messages, func(letter rune) bool { return letter == '\n' || letter == '\r' }) {
+		// the others are git's own, and those of a hook or of ssh here
+		if text, found := strings.CutPrefix(line, remotePrefix); found {
+			answer = append(answer, text)
+		}
+	}
+	return answer, withCommandShown(err, arguments)
 }
 
 func withCommandShown(err error, arguments []string) error {

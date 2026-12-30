@@ -1,4 +1,4 @@
-// GitHub, only for pull requests of others, and without a token.
+// GitHub where others open pull requests, without a token; api.go has the forge of origin, which may be GitHub as well.
 package forge
 
 import (
@@ -10,11 +10,11 @@ import (
 	"cortex/internal/output"
 )
 
-// variables, so that a test can point them at a stand-in
-var (
-	GitHubAddress = "https://github.com"
-	GitHubAPI     = "https://api.github.com"
-)
+// a variable, so that a test can point it at a stand-in
+var GitHubAddress = "https://" + gitHubHost
+
+// https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#headers
+var gitHubHeaders = map[string]string{"Accept": "application/vnd.github+json"}
 
 type PullRequest struct {
 	Number int    `json:"number"`
@@ -47,11 +47,11 @@ func (g GitHub) Address() string {
 
 func (g GitHub) Pull(number int) (PullRequest, error) {
 	var pull PullRequest
-	err := request(client{base: GitHubAPI, headers: map[string]string{"Accept": "application/vnd.github+json"}},
+	err := request(client{base: APIs[gitHubHost], headers: gitHubHeaders},
 		http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", escaped(g.owner+"/"+g.repo), number), nil, &pull)
 	var missing *StatusError
 	if errors.As(err, &missing) && missing.Status == http.StatusNotFound {
-		return pull, fmt.Errorf("#%d not found in %s/%s on github.com", number, g.owner, g.repo)
+		return pull, fmt.Errorf("#%d not found in %s/%s on %s", number, g.owner, g.repo, gitHubHost)
 	}
 	return pull, err
 }

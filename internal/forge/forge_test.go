@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"cortex/internal/forge"
+	"cortex/internal/forgetest"
 	"cortex/internal/gittest"
 )
 
@@ -29,7 +30,7 @@ func TestRedirect(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "token")
 	gittest.Write(t, file, "a-token\n")
-	token, err := forge.ReadToken(file, "forge.token_file")
+	key, err := forge.ReadToken(file, "forge.token_file")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +54,9 @@ func TestRedirect(t *testing.T) {
 		{"no redirect", server.URL, http.StatusUnauthorized, "/user/login", "the forge refused the token (forge.token_file)"},
 	} {
 		status, location = c.status, c.location
-		forgejo := forge.NewForgejo(c.forgeURL, "owner", "weather", token)
-		_, opened := forgejo.Open("forecast-view", "main", "Show five days", "")
-		for path, err := range map[string]error{"/pulls": opened, "/pulls/5": forgejo.Edit(5, "Show five days", "")} {
+		api := forge.NewAPI(forge.Locate(c.forgeURL, c.forgeURL+"/owner/weather"), key)
+		_, opened := api.Open("forecast-view", "main", "Show five days", "")
+		for path, err := range map[string]error{"/pulls": opened, "/pulls/5": api.Edit(5, "Show five days", "")} {
 			want := strings.ReplaceAll(c.want, "FROM", server.URL+"/api/v1/repos/owner/weather"+path)
 			if err == nil || err.Error() != want {
 				t.Errorf("%s: %v, want %s", c.name, err, want)
@@ -66,9 +67,7 @@ func TestRedirect(t *testing.T) {
 		t.Errorf("%d requests with a token were redirected", reached)
 	}
 
-	former := forge.GitHubAPI
-	forge.GitHubAPI = server.URL
-	defer func() { forge.GitHubAPI = former }()
+	forgetest.SetAPI(t, forgetest.GitHubHost, server.URL)
 	github, err := forge.NewGitHub(forge.GitHubAddress + "/owner/weather")
 	if err != nil {
 		t.Fatal(err)

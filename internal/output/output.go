@@ -160,6 +160,20 @@ func (p *Printer) Skipped(what, detail string) {
 	p.row(skipped, what, detail, "")
 }
 
+func (p *Printer) OkAt(what, detail string) {
+	p.wholeRow(ok, what, detail)
+}
+
+func (p *Printer) SkippedAt(what, detail, reason string) {
+	p.wholeRow(skipped, what, detail)
+	p.row("", "", reason, "")
+}
+
+// detail passes the edge instead of wrapping, since it holds an address, and a part of one opens nothing
+func (p *Printer) wholeRow(state, what, detail string) {
+	p.write(results, false, p.rowStart(state, what)+p.visible(detail)+"\n")
+}
+
 func (p *Printer) row(state, what, detail, took string) {
 	p.write(results, false, strings.Join(p.rowLines(state, what, detail, took), "\n")+"\n")
 }
@@ -170,7 +184,7 @@ func (p *Printer) rowLines(state, what, detail, took string) []string {
 		room -= len(took) + 2
 	}
 	parts := wrap(p.visible(detail), max(room, 1), true)
-	start := p.color(stateColors[state], pad(state, stateWidth)) + pad(p.visible(what), whatWidth)
+	start := p.rowStart(state, what)
 	var rows []string
 	for i, part := range parts {
 		if i == 0 {
@@ -188,6 +202,10 @@ func (p *Printer) rowLines(state, what, detail, took string) []string {
 		rows[i] = strings.TrimRight(rows[i], " ")
 	}
 	return rows
+}
+
+func (p *Printer) rowStart(state, what string) string {
+	return p.color(stateColors[state], pad(state, stateWidth)) + pad(p.visible(what), whatWidth)
 }
 
 func pad(text string, width int) string {

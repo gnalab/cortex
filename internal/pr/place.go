@@ -21,47 +21,18 @@ type place struct {
 	fullName string
 }
 
-func (m *proposing) connect() error {
-	origin, err := m.RemoteAddress()
-	if err != nil {
-		return err
+func (m *proposing) locate() (err error) {
+	if m.originAddress, err = m.RemoteAddress(); err == nil {
+		m.origin = forge.Locate(m.Settings.Forge.URL, m.originAddress)
 	}
-	file, setting := m.Settings.Forge.TokenFile, settings.ForgeToken
-	if m.session {
-		file, setting = m.Settings.Session.TokenFile, settings.SessionToken
-		if file == "" {
-			return errors.New(setting + " is not set, so this session can't open pull requests")
-		}
-	}
+	return err
+}
+
+func (m *proposing) connect() (err error) {
 	m.targetPlace = place{git: m.Repo, at: git.Remote, name: git.Remote}
 	m.pushPlace = m.targetPlace
-	address := m.Settings.Forge.URL
-	owner, repo, there := forge.Locate(address, origin)
-	switch {
-	case address == "":
-		m.noForge = "forge.url not set"
-	case !there:
-		m.noForge = git.Remote + " is on another host than forge.url"
-	case file == "":
-		return errors.New(setting + " is not set, and forge.url needs it")
-	default:
-		token, err := forge.ReadToken(string(file), setting)
-		if err != nil {
-			return err
-		}
-		m.forgejo = forge.NewForgejo(address, owner, repo, token)
-		m.pushPlace.fullName = m.forgejo.FullName()
-		if m.session {
-			if err := m.signIn(token.SignedIn(m.Repo, address)); err != nil {
-				return err
-			}
-		}
-	}
-	if m.forgejo == nil && m.session && m.Settings.Session.Fork {
-		if address == "" {
-			return errors.New("forge.url is not set, and session.fork needs it")
-		}
-		return errors.New(m.noForge + ", and session.fork needs the forge")
+	if err := m.findAPI(); err != nil {
+		return err
 	}
 	if m.target, m.targetCommit, err = m.FetchTarget(m.targetPlace.git, m.targetPlace.at); err != nil {
 		return err
@@ -71,21 +42,83 @@ func (m *proposing) connect() error {
 	return err
 }
 
+func (m *proposing) findAPI() error {
+	file, setting := m.Settings.Forge.TokenFile, settings.ForgeToken
+	if m.session {
+		file, setting = m.Settings.Session.TokenFile, settings.SessionToken
+		if file == "" {
+			return errors.New(setting + " is not set, so this session can't open pull requests")
+		}
+	}
+	forks, address := m.session && m.Settings.Session.Fork, m.Settings.Forge.URL
+	switch {
+	case forks && m.origin.WithoutForks():
+		return errors.New("session.fork doesn't work on " + m.origin.Host)
+	case m.origin.WithoutClient():
+		m.noForge = "cortex doesn't open pull requests on " + m.origin.Host + " yet"
+	case m.origin.AtForgeURL && file == "":
+		return errors.New(setting + " is not set, and forge.url needs it")
+	case m.origin.AtForgeURL:
+		key, err := forge.ReadToken(string(file), setting)
+		if err != nil {
+			return err
+		}
+		m.useKey(key)
+		if m.session {
+			return m.signIn(key.SignedIn(m.Repo, address))
+		}
+	case forks && address == "":
+		return errors.New("forge.url is not set, and session.fork needs it")
+	case forks:
+		return errors.New(anotherHost + ", and session.fork needs the forge")
+	// a session only has the key that its setting names
+	case m.origin.Known() && !m.session:
+		key, found := forge.KeyFromGit(m.Repo, m.origin, m.originAddress)
+		if !found {
+			m.noForge = "git has no key for " + m.origin.Host
+			return nil
+		}
+		m.useKey(key)
+	case address == "":
+		m.noForge = "forge.url not set"
+	default:
+		m.noForge = anotherHost
+	}
+	return nil
+}
+
+const anotherHost = git.Remote + " is on another host than forge.url"
+
+func (m *proposing) useKey(key forge.Key) {
+	m.api = forge.NewAPI(m.origin, key)
+	m.pushPlace.fullName = m.origin.FullName
+}
+
+// true if the push and the link are left
+func (m *proposing) goesOnWithout(err error) bool {
+	var unusable forge.Unusable
+	if !errors.As(err, &unusable) {
+		return false
+	}
+	m.api, m.noForge = nil, unusable.Error()
+	return true
+}
+
 func (m *proposing) signIn(signedIn *git.Repo) error {
-	name := m.forgejo.FullName()
-	m.targetPlace = place{git: signedIn, at: m.forgejo.Address(name), name: git.Remote, fullName: name}
+	name := m.origin.FullName
+	m.targetPlace = place{git: signedIn, at: m.api.Address(name), name: git.Remote, fullName: name}
 	m.pushPlace = m.targetPlace
 	if !m.Settings.Session.Fork {
 		return nil
 	}
-	fork, found, err := m.forgejo.OwnFork()
+	fork, found, err := m.api.OwnFork()
 	if err != nil {
 		return err
 	}
 	if !found {
 		return errors.New("this session's account has no fork of " + name)
 	}
-	m.pushPlace = place{git: signedIn, at: m.forgejo.Address(fork), name: fork, fullName: fork}
+	m.pushPlace = place{git: signedIn, at: m.api.Address(fork), name: fork, fullName: fork}
 	return nil
 }
 
@@ -100,10 +133,13 @@ func (m *proposing) findAtPushPlace(s *sending) error {
 			s.remoteCommit = commit
 		}
 	}
-	if m.forgejo == nil {
+	if m.api == nil {
 		return nil
 	}
-	pulls, err := m.forgejo.OpenPulls(m.target, m.pushPlace.fullName)
+	pulls, err := m.api.OpenPulls(m.target, m.pushPlace.fullName, s.branch)
+	if m.goesOnWithout(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

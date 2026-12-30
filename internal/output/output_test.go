@@ -328,6 +328,8 @@ run.sh  +0 -0, mode 100644 -> 100755
 				wait(12 * time.Second)
 				step.Failed("1 failed, 6 passed")
 				p.Ok("push", "pull request #7 of the branch review/2026-12-28")
+				p.OkAt("pr", "https://forge.example.org/owner/weather/pulls/\x1b1, unchanged")
+				p.SkippedAt("pr", "open it at https://forge.example.org/owner/weather/compare/review/2026-12-28", "forge.url isn't set, so nothing opens it")
 				p.Line("12 files changed, 240 insertions, 31 deletions")
 				p.Raw("0123456789012345678901234567890123456789abc")
 				p.Command(`git commit --quiet -m 'it'\''s five days' --author "A  Name" /home/name/weather`)
@@ -341,6 +343,10 @@ run.sh  +0 -0, mode 100644 -> 100755
 ok      push     pull request #7 of the
                  branch
                  review/2026-12-28
+ok      pr       https://forge.example.org/owner/weather/pulls/\x1b1, unchanged
+skipped pr       open it at https://forge.example.org/owner/weather/compare/review/2026-12-28
+                 forge.url isn't set, so
+                 nothing opens it
 
   12 files changed, 240 insertions, 31
   deletions
@@ -364,6 +370,10 @@ ok      push     pull request #7 of the
 				"\x1b[32mok\x1b[0m      push     pull request #7 of the\n" +
 				"                 branch\n" +
 				"                 review/2026-12-28\n" +
+				"\x1b[32mok\x1b[0m      pr       https://forge.example.org/owner/weather/pulls/\\x1b1, unchanged\n" +
+				"skipped pr       open it at https://forge.example.org/owner/weather/compare/review/2026-12-28\n" +
+				"                 forge.url isn't set, so\n" +
+				"                 nothing opens it\n" +
 				"\n" +
 				"  12 files changed, 240 insertions, 31\n" +
 				"  deletions\n" +

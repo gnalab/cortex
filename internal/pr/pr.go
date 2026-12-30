@@ -24,7 +24,8 @@ const usage = "cortex pr [<branch> | <pull request number>] [<options>]"
 
 const help = "usage: " + usage + `
 
-Brings a branch up to date, runs the checks, pushes it, and opens or updates its pull request.
+Brings a branch up to date, runs the checks, pushes it, and opens or updates its pull request,
+or shows the link for opening it.
 
   <branch>        default: the current one
   <number>        a pull request by someone else: shows it, always asks, and opens it on the forge
@@ -92,8 +93,11 @@ type proposing struct {
 	session                bool
 	signs                  bool
 	targetPlace, pushPlace place
+	origin                 forge.Location
+	// as git has it
+	originAddress string
 	// nil without one, and noForge says why
-	forgejo              *forge.Forgejo
+	api                  *forge.API
 	noForge              string
 	target, targetCommit string
 	// in the project's file on the target branch; its settings don't count then
@@ -129,6 +133,9 @@ func (m *proposing) branch(name, file string) error {
 		if given, err = readMessage(file); err != nil {
 			return err
 		}
+	}
+	if err := m.locate(); err != nil {
+		return err
 	}
 	if err := m.connect(); err != nil {
 		return err
@@ -217,7 +224,7 @@ func (m *proposing) propose(s *sending) error {
 		return m.send(s)
 	}
 	if !m.session {
-		if m.forgejo != nil {
+		if m.api != nil {
 			m.showWords(s.words)
 		}
 		stat, err := m.Repo.Stat(m.targetCommit, checked)
@@ -236,7 +243,7 @@ func (m *proposing) propose(s *sending) error {
 	}
 	var commands []string
 	if m.dryRun {
-		m.skipsRequest()
+		m.skipsRequest("")
 		if checked != s.local || signs {
 			commands = append(commands, m.rebaseShown(signs, s))
 		}

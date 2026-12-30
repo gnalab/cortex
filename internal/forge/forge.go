@@ -1,4 +1,4 @@
-// Package forge talks to the Forgejo that takes the pull requests, and to GitHub, where others open theirs.
+// Package forge talks to the forge that takes the pull requests, and to GitHub, where others may open theirs.
 package forge
 
 import (
@@ -42,6 +42,34 @@ func (e *StatusError) Error() string {
 }
 
 var errMoved = errors.New("the repo has moved")
+
+type redirected string
+
+func (r redirected) Error() string { return string(r) }
+
+// on GitHub the message is often only "Validation Failed", and errors says what is wrong:
+// https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#validation-failed
+func sentence(answer []byte) string {
+	var refusal struct {
+		Message string `json:"message"`
+		Errors  []struct{ Message, Field, Code string }
+	}
+	// a Forgejo has plain strings in errors, which are left out
+	json.Unmarshal(answer, &refusal)
+	var details []string
+	for _, detail := range refusal.Errors {
+		if detail.Message == "" {
+			detail.Message = strings.TrimSpace(detail.Field + " " + detail.Code)
+		}
+		if detail.Message != "" {
+			details = append(details, detail.Message)
+		}
+	}
+	if len(details) == 0 {
+		return refusal.Message
+	}
+	return refusal.Message + ": " + strings.Join(details, ", ")
+}
 
 func withoutQuery(address *url.URL) string {
 	return Origin(address.String()) + address.EscapedPath()
@@ -88,13 +116,9 @@ func request(c client, method, path string, body, into any) error {
 			if from != to && strings.HasPrefix(target.String(), c.base+"/") {
 				return errMoved
 			}
-			return errors.New(from + " redirects to " + to)
+			return redirected(from + " redirects to " + to)
 		}
-		var message struct {
-			Message string `json:"message"`
-		}
-		json.Unmarshal(text, &message)
-		return &StatusError{Method: method, Path: path, Status: answer.StatusCode, Message: message.Message}
+		return &StatusError{Method: method, Path: path, Status: answer.StatusCode, Message: sentence(text)}
 	}
 	if into == nil || len(bytes.TrimSpace(text)) == 0 {
 		return nil

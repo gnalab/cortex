@@ -1,12 +1,14 @@
-// The Forgejo of one repo and its forks, whose git side are local bare repos.
+// The forge of one repo and its forks, whose git side are local bare repos: a Forgejo, or GitHub after At.
 package forgetest
 
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -17,9 +19,16 @@ import (
 	"testing"
 
 	"cortex/internal/forge"
+	"cortex/internal/gittest"
 )
 
 const TokenPrefix = "a-token-for-the-stand-in-of-"
+
+// without a status, the connection ends without an answer
+type Failure struct {
+	Status int
+	Body   string
+}
 
 type Forgejo struct {
 	t              *testing.T
@@ -28,10 +37,14 @@ type Forgejo struct {
 	formerName     string
 	remotes        map[string]string
 	URL, TokenFile string
-	OpenFails      bool
-	mutex          sync.Mutex
-	pulls          []*forge.Pull
-	writes         int
+	// by the method of the request
+	Fails map[string]Failure
+	// what the last list of pull requests was asked for
+	Asked  url.Values
+	gitHub bool
+	mutex  sync.Mutex
+	pulls  []*forge.Pull
+	writes int
 }
 
 func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
@@ -50,12 +63,20 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 		if f.serveGit(w, r) {
 			return
 		}
-		if account(r) == "" {
+		if f.account(r) == "" {
 			http.Error(w, `{"message":"token is required"}`, http.StatusUnauthorized)
 			return
 		}
 		if r.Method != http.MethodGet {
 			f.writes++
+		}
+		if failure, fails := f.Fails[r.Method]; fails {
+			if failure.Status == 0 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(failure.Status)
+			io.WriteString(w, failure.Body)
+			return
 		}
 		f.api().ServeHTTP(w, r)
 	}))
@@ -97,12 +118,36 @@ func (f *Forgejo) writeToken(account string) string {
 	return file
 }
 
-func account(r *http.Request) string {
-	account, known := strings.CutPrefix(r.Header.Get("Authorization"), "token "+TokenPrefix)
+func (f *Forgejo) account(r *http.Request) string {
+	scheme := "token "
+	if f.gitHub {
+		scheme = "Bearer "
+	} else if user, password, basic := r.BasicAuth(); basic && password == TokenPrefix+user {
+		return user
+	}
+	account, known := strings.CutPrefix(r.Header.Get("Authorization"), scheme+TokenPrefix)
 	if !known {
 		return ""
 	}
 	return account
+}
+
+// from here on it is the forge on that known host, and the address is its repo's
+func (f *Forgejo) At(host string) string {
+	f.t.Helper()
+	SetAPI(f.t, host, f.URL+"/api/v1")
+	f.gitHub = host == GitHubHost
+	return SSH(f.t, host, f.fullName, f.remote)
+}
+
+// a credential helper of git's with the token of an account, and the file where it writes down what it is asked
+func Helper(t *testing.T, account string) (helper, asked string) {
+	t.Helper()
+	folder := t.TempDir()
+	helper, asked = filepath.Join(folder, "helper"), filepath.Join(folder, "asked")
+	gittest.Script(t, helper, fmt.Sprintf("test \"$1\" = get || exit\ncat >> %q\nprintf 'username=%s\\npassword=%s\\n'",
+		asked, account, TokenPrefix+account))
+	return helper, asked
 }
 
 func (f *Forgejo) Fork(account string) (remote, tokenFile string) {
@@ -117,16 +162,7 @@ func (f *Forgejo) Fork(account string) (remote, tokenFile string) {
 
 func (f *Forgejo) SSH() string {
 	f.t.Helper()
-	script := filepath.Join(f.t.TempDir(), "ssh")
-	// the last argument is the program on the other side and the quoted path it gets
-	content := fmt.Sprintf("#!/bin/sh\nfor line; do :; done\neval \"set -- $line\"\n"+
-		"test \"$2\" = %q || exit 1\nexec git \"${1#git-}\" %q\n", f.fullName+".git", f.remote)
-	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
-		f.t.Fatal(err)
-	}
-	f.t.Setenv("GIT_SSH_COMMAND", script)
-	f.t.Setenv("GIT_SSH_VARIANT", "simple")
-	return "git@127.0.0.1:" + f.fullName + ".git"
+	return SSH(f.t, "127.0.0.1", f.fullName, f.remote)
 }
 
 func (f *Forgejo) serveGit(w http.ResponseWriter, r *http.Request) bool {
@@ -162,11 +198,11 @@ func (f *Forgejo) forks(w http.ResponseWriter, r *http.Request) {
 	for name := range f.remotes {
 		if name != f.fullName {
 			fork := forge.Repo{FullName: name}
-			fork.Permissions.Admin = path.Dir(name) == account(r)
+			fork.Permissions.Admin = path.Dir(name) == f.account(r)
 			forks = append(forks, fork)
 		}
 	}
-	encodePage(w, r, forks)
+	f.encodePage(w, r, forks)
 }
 
 func (f *Forgejo) Pull(number int) forge.Pull {
@@ -232,26 +268,33 @@ func (f *Forgejo) WriteCount() int {
 func (f *Forgejo) list(w http.ResponseWriter, r *http.Request) {
 	f.followBranches()
 	var open []forge.Pull
+	f.Asked = r.URL.Query()
+	head := f.Asked.Get("head")
 	for _, pull := range f.pulls {
-		if pull.State == "open" {
+		// GitHub ignores a head without an account
+		other := f.gitHub && strings.Contains(head, ":") && head != path.Dir(pull.Head.Repo.FullName)+":"+pull.Head.Ref
+		if pull.State == "open" && !other {
 			open = append(open, *pull)
 		}
 	}
-	encodePage(w, r, open)
+	f.encodePage(w, r, open)
 }
 
-func encodePage[T any](w http.ResponseWriter, r *http.Request, entries []T) {
+func (f *Forgejo) encodePage[T any](w http.ResponseWriter, r *http.Request, entries []T) {
 	number, _ := strconv.Atoi(r.FormValue("page"))
-	limit, _ := strconv.Atoi(r.FormValue("limit"))
+	size := "limit"
+	if f.gitHub {
+		size = "per_page"
+	}
+	limit, err := strconv.Atoi(r.FormValue(size))
+	if err != nil {
+		limit = 30
+	}
 	start := min((max(number, 1)-1)*limit, len(entries))
 	json.NewEncoder(w).Encode(entries[start:min(start+limit, len(entries))])
 }
 
 func (f *Forgejo) open(w http.ResponseWriter, r *http.Request) {
-	if f.OpenFails {
-		http.Error(w, `{"message":"not this one"}`, http.StatusUnprocessableEntity)
-		return
-	}
 	var body struct{ Head, Base, Title, Body string }
 	json.NewDecoder(r.Body).Decode(&body)
 	pull, found := f.add(body.Head, body.Base, body.Title, body.Body)

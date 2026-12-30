@@ -11,8 +11,9 @@ machine or another one, and opens pull requests for the changes. It works with a
 - Linux and [Nix](https://nixos.org/download/) with flakes. The package includes git and gitleaks.
 - [Claude Code](https://code.claude.com/docs) 2.1.339 or newer, for `cortex review`. It runs in a
   container, see `review.command`.
-- A [Forgejo](https://forgejo.org) and a token for it, for pull requests. Without one, `cortex pr`
-  only pushes the branch.
+- For pull requests: a repo on GitHub, or your own [Forgejo](https://forgejo.org) or
+  [Gitea](https://about.gitea.com) and a token for it. On any other host, `cortex pr` pushes the
+  branch and shows the link for opening one.
 
 ## Installation
 
@@ -26,7 +27,7 @@ nix profile install github:gnalab/cortex
 |---|---|
 | `cortex check` | runs the repo's checks and searches the unpushed commits for keys |
 | `cortex pr [branch]` | rebases a branch, runs the checks, pushes it and opens its pull request |
-| `cortex pr <number>` | shows a pull request from GitHub, runs the checks and opens it on the Forgejo |
+| `cortex pr <number>` | shows a pull request from GitHub, runs the checks and opens it on your forge |
 | `cortex review [since]` | reviews the branch with Claude Code, or everything since a tag or commit |
 
 `cortex <command> --help` lists the options.
@@ -107,9 +108,9 @@ others = "https://github.com/me/{repo}"
 | `repo.format` | command that formats the repo | `nix fmt` |
 | `commit.form` | commit messages must have the form `type(scope): text` | `false` |
 | `commit.plain` | special characters are refused in markdown and commit messages | `false` |
-| `forge.url` | address of the Forgejo | none |
+| `forge.url` | address of the forge that the token files belong to, not needed for your own pull requests on GitHub | none |
 | `forge.token_file` | file with your token | none |
-| `pr.others` | repo on GitHub that `cortex pr <number>` reads from | none |
+| `pr.others` | repo on GitHub where others open pull requests, if origin is elsewhere | none |
 | `review.depth` | `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `review.command` | command that runs the review in a container | none |
 | `session.token_file` | file with the token that sessions use | none |

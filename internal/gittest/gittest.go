@@ -58,9 +58,7 @@ func Run(t *testing.T, folder string, name string, arguments ...string) string {
 func StandIn(t *testing.T, name, script string) {
 	t.Helper()
 	folder := t.TempDir()
-	if err := os.WriteFile(filepath.Join(folder, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	Script(t, filepath.Join(folder, name), script)
 	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -96,6 +94,20 @@ func Write(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func Script(t *testing.T, path, script string) {
+	t.Helper()
+	Write(t, path, "#!/bin/sh\n"+script+"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gitDir is .git in a repo with files, and the repo itself in a bare one
+func Hook(t *testing.T, gitDir, name, command string) {
+	t.Helper()
+	Script(t, filepath.Join(gitDir, "hooks", name), command)
 }
 
 func UserSettings(t *testing.T, content string) {
