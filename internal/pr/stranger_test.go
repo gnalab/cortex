@@ -389,6 +389,17 @@ func TestPrNumber(t *testing.T) {
 			},
 		},
 		{
+			name: "a repo that was renamed stops it before the change is shown",
+			run: func(s *scene) {
+				s.others(four)
+				s.editor("feat: four lines (GH-5)\n")
+				s.forgejo.Rename("owner/climate")
+				for _, arguments := range [][]string{{"5", "--dry-run"}, {"5"}} {
+					s.lacks(s.changesNothing(1, "y\n", arguments, moved), "+four", "push")
+				}
+			},
+		},
+		{
 			name: "without a forge, where it can't run, and a number that is also a branch",
 			run: func(s *scene) {
 				number := []string{"5"}

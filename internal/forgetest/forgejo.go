@@ -25,6 +25,7 @@ type Forgejo struct {
 	t              *testing.T
 	remote         string
 	fullName       string
+	formerName     string
 	remotes        map[string]string
 	URL, TokenFile string
 	OpenFails      bool
@@ -38,15 +39,14 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 	name := owner + "/" + repo
 	f := &Forgejo{t: t, remote: remote, fullName: name, remotes: map[string]string{name: remote}}
 	f.TokenFile = f.writeToken(owner)
-	base := "/api/v1/repos/" + f.fullName
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+base+"/forks", f.forks)
-	mux.HandleFunc("GET "+base+"/pulls", f.list)
-	mux.HandleFunc("POST "+base+"/pulls", f.open)
-	mux.HandleFunc("PATCH "+base+"/pulls/{number}", f.edit)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mutex.Lock()
 		defer f.mutex.Unlock()
+		if f.formerName != "" && strings.Contains(r.URL.Path, "/"+f.formerName) {
+			address := strings.Replace(r.URL.String(), f.formerName, f.fullName, 1)
+			http.Redirect(w, r, address, http.StatusMovedPermanently)
+			return
+		}
 		if f.serveGit(w, r) {
 			return
 		}
@@ -57,11 +57,35 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 		if r.Method != http.MethodGet {
 			f.writes++
 		}
-		mux.ServeHTTP(w, r)
+		f.api().ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 	f.URL = server.URL
 	return f
+}
+
+func (f *Forgejo) api() http.Handler {
+	base := "/api/v1/repos/" + f.fullName
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+base+"/forks", f.forks)
+	mux.HandleFunc("GET "+base+"/pulls", f.list)
+	mux.HandleFunc("POST "+base+"/pulls", f.open)
+	mux.HandleFunc("PATCH "+base+"/pulls/{number}", f.edit)
+	return mux
+}
+
+// over HTTP the former name is redirected, over SSH it goes on working
+func (f *Forgejo) Rename(name string) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	f.formerName, f.fullName = f.fullName, name
+	delete(f.remotes, f.formerName)
+	f.remotes[name] = f.remote
+	for _, pull := range f.pulls {
+		if pull.Head.Repo.FullName == f.formerName {
+			pull.Head.Repo.FullName = name
+		}
+	}
 }
 
 func (f *Forgejo) writeToken(account string) string {

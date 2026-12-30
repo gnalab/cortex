@@ -65,7 +65,7 @@ type Repo struct {
 func NewForgejo(address, owner, repo string, token Token) *Forgejo {
 	address = strings.TrimSuffix(address, "/")
 	return &Forgejo{
-		client:   client{base: address + "/api/v1", headers: map[string]string{"Authorization": "token " + token.key}},
+		client:   client{base: address + "/api/v1", headers: map[string]string{tokenHeader: "token " + token.key}},
 		address:  address,
 		token:    token,
 		fullName: owner + "/" + repo,
@@ -87,6 +87,9 @@ func escaped(fullName string) string {
 
 func (f *Forgejo) request(method, path string, body, into any) error {
 	err := request(f.client, method, "/repos/"+escaped(f.fullName)+path, body, into)
+	if errors.Is(err, errMoved) {
+		return fmt.Errorf("%s has moved, and %s still has its old address", f.fullName, git.Remote)
+	}
 	var refused *StatusError
 	if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
 		return errors.New("the forge refused the token (" + f.token.setting + ")")

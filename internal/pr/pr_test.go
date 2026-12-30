@@ -22,6 +22,7 @@ const (
 	forecast  = "one\ntwo\nthree\n"
 	checkRuns = `check = 'touch "$RAN"'`
 	usage     = "usage: cortex pr [<branch> | <pull request number>] [<options>]\n"
+	moved     = "error: owner/weather has moved, and origin still has its old address\n"
 )
 
 type scene struct {
@@ -771,6 +772,31 @@ func TestPr(t *testing.T) {
 				s.setTable("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
 				s.succeeds("", nil, "ok      push     "+branch+"\nok      pr       "+s.forgejo.URL+"/pulls/2\n")
 				s.proposed(2, s.remote, branch, title, body)
+			},
+		},
+		{
+			name: "a repo that was renamed: as the owner, in a session with a fork and in one without, nothing is pushed or edited",
+			run: func(s *scene) {
+				file := filepath.Join(s.t.TempDir(), "pr-text.md")
+				gittest.Write(s.t, file, "Show five days\n")
+				stops := func() {
+					s.t.Helper()
+					for _, arguments := range [][]string{{"--dry-run"}, {"--yes", "--text", file}, {"--yes"}} {
+						s.lacks(s.changesNothing(1, "", arguments, moved), "checks", "push")
+					}
+				}
+				s.startBranch()
+				s.succeeds("", []string{"--yes"}, "/pulls/1\n")
+				s.forgejo.Rename("owner/climate")
+				stops()
+				s.repo.Commit("fix(view): the width", map[string]string{"view.txt": "wide\n"})
+				stops()
+
+				s.enterSession()
+				s.forgejo.Propose("builder:"+branch, "main", title)
+				stops()
+				s.setTable("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
+				stops()
 			},
 		},
 		{
