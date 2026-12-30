@@ -12,10 +12,11 @@ import (
 	"cortex/internal/process"
 )
 
-// The severities of the review's skill that make an issue minor; important, and any other, doesn't.
+// The severities of the review's skill that don't count as an issue of the change: a bug that was there before it, and a
+// nit. A severity the skill doesn't have, or none, may be a bug, so it counts like important.
 const (
-	Nit         = "nit"
 	PreExisting = "pre_existing"
+	Nit         = "nit"
 )
 
 // vendored is the folder of other people's code, which the review leaves out.
@@ -30,12 +31,6 @@ type Finding struct {
 	Summary         string          `json:"summary"`
 	FailureScenario string          `json:"failure_scenario"`
 	Severity        string          `json:"severity"`
-}
-
-// Minor tells whether the issue is a nit or was there before the change; a severity the skill doesn't have, or none,
-// may be a bug, so only its own words make an issue minor.
-func (f Finding) Minor() bool {
-	return f.Severity == Nit || f.Severity == PreExisting
 }
 
 // Heading is the issue's title, or the first sentence of its summary without its period.
@@ -87,6 +82,13 @@ func (f Finding) Place() string {
 	return f.File + ":" + line
 }
 
+var readingTools = []string{"Read", "Grep", "Glob"}
+
+// request is what the prompt asks for beyond the review: the list, which depth low leaves out by itself, and none for a
+// range that can't be read, since an empty list means no issues.
+const request = "end with the whole list as one fenced JSON array of objects with file, line, summary, failure_scenario " +
+	"and severity, [] without findings; if this range cannot be read, say so and answer without a list"
+
 // ReviewLine is the command line that runs the review of the commits from..to at a depth: in print mode, with the
 // tools that read only, and with the user's settings only, so that a repo's own hooks and plugins stay out. Git has no
 // rule of its own: a rule allows every option after the words it names, such as git grep -O<command> or git log
@@ -94,13 +96,14 @@ func (f Finding) Place() string {
 // https://code.claude.com/docs/en/permissions#read-only-commands
 // It takes no redirect of its input: a sandbox that wants a terminal refuses one, so whoever runs it gives it an
 // empty one.
-// An empty list means no issues, so for a range that can't be read the prompt asks for an answer without a list.
+// Claude Code hides bugs that were there before the change; the option that shows them needs 2.1.339 or newer.
+// https://code.claude.com/docs/en/code-review-local#show-nits-and-pre-existing-bugs
 func ReviewLine(depth, from, to string) string {
 	words := []string{
-		"claude", "-p", fmt.Sprintf("/code-review %s %s..%s -- ':(exclude)%s' (if this range cannot be read, say so and answer without a list)",
-			depth, from, to, strings.TrimSuffix(vendored, "/")),
+		"claude", "-p", fmt.Sprintf("/code-review %s --include-pre-existing %s..%s -- ':(exclude)%s' (%s)",
+			depth, from, to, strings.TrimSuffix(vendored, "/"), request),
 		"--output-format", "json", "--no-session-persistence", "--permission-mode", "dontAsk",
-		"--allowedTools", "Read Grep Glob", "--setting-sources", "user",
+		"--allowedTools", strings.Join(readingTools, " "), "--setting-sources", "user",
 	}
 	for i, word := range words {
 		words[i] = process.Quote(word)
@@ -115,15 +118,30 @@ type Denial struct {
 	Input json.RawMessage `json:"tool_input"`
 }
 
-// Call is the refused call as the owner reads it: the tool, and a command where it ran one, otherwise its input.
+// Call is the refused call as the owner reads it.
 func (d Denial) Call() string {
+	return d.Tool + ": " + d.asked()
+}
+
+// asked is the command of a call that runs one, otherwise its input.
+func (d Denial) asked() string {
 	var shell struct {
 		Command string `json:"command"`
 	}
 	if json.Unmarshal(d.Input, &shell) == nil && shell.Command != "" {
-		return d.Tool + ": " + shell.Command
+		return shell.Command
 	}
-	return d.Tool + ": " + string(d.Input)
+	return string(d.Input)
+}
+
+// git is the word anywhere in a call, also after an escape such as \n in a quoted script.
+var git = regexp.MustCompile(`(?:\b|\\[a-z])git\b`)
+
+// ReadsChange tells whether the review may have missed some of the change without the call: one of the reading tools, or
+// anything that names git, wherever it stands, or that can't be looked at. A review that fails for nothing only costs a
+// second one, but one that passes for nothing hides a bug.
+func (d Denial) ReadsChange() bool {
+	return slices.Contains(readingTools, d.Tool) || len(d.Input) == 0 || git.MatchString(d.asked())
 }
 
 // ErrNoFindings is an answer without the list of issues, such as one cut short by a limit.

@@ -1,0 +1,16 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01",
+      "tool_input": {
+        "command": "git grep -n -A4 -E \"def (mean|largest)|import\" 641ee0570a63cfeaf43a41cc65fb430f84eedd23 -- stats.py",
+        "description": "Show how mean and largest are defined at the target"
+      }
+    }
+  ],
+  "result": "`stats.py:11 \u2014 pre_existing \u2014 report([]) calls mean(values) without the empty check that largest has, so sum([]) / len([]) raises ZeroDivisionError on a day without readings, which the comment calls a normal input. Fix: guard the mean the same way, for example {mean(values) if values else 'none'}.`\n\n```json\n[\n  {\n    \"file\": \"stats.py\",\n    \"line\": 11,\n    \"summary\": \"report() calls mean(values) without the empty check that largest has, although the comment above calls an empty list a normal input. Fix: guard the mean the same way, for example {mean(values) if values else 'none'}.\",\n    \"failure_scenario\": \"report([]) for a day without readings evaluates mean([]), which computes 0 / 0 and raises ZeroDivisionError instead of returning a report.\",\n    \"severity\": \"pre_existing\"\n  }\n]\n```"
+}

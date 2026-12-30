@@ -1,1 +1,7 @@
-{"type": "result", "permission_denials": [], "result": "[]"}
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "permission_denials": [],
+  "result": "(none)\n\n```json\n[]\n```"
+}

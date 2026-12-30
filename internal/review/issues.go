@@ -4,6 +4,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cortex/internal/claude"
@@ -22,8 +23,8 @@ func (r *reviewing) shown() string {
 	return r.command(git.Short(r.from), git.Short(r.to))
 }
 
-// review runs the review and shows its issues. One that fails, that gives no list, or that was refused a tool call and
-// found no issue counts as failed.
+// review runs the review and shows its issues. One that fails, that gives no list, or that was refused a call that reads
+// the change and found no issue counts as failed; what else the last one found is shown all the same.
 func (r *reviewing) review() error {
 	step := r.P.Start(Name, r.depth.String())
 	// standard input is the null device, so claude -p doesn't wait for input that never comes
@@ -47,37 +48,50 @@ func (r *reviewing) review() error {
 		r.refused(denials)
 		return nil
 	}
-	var issues, minor []claude.Finding
-	var pairs [][2]string
+	var issues, preExisting, minor []claude.Finding
 	for _, finding := range findings {
-		if finding.Minor() {
+		switch finding.Severity {
+		case claude.PreExisting:
+			preExisting = append(preExisting, finding)
+		case claude.Nit:
 			minor = append(minor, finding)
-			continue
+		default:
+			issues = append(issues, finding)
 		}
-		issues = append(issues, finding)
-		pairs = append(pairs, [2]string{finding.Place(), finding.Heading()})
 	}
 	counted := "no issues"
 	if len(issues) > 0 {
 		counted = output.Count(len(issues), "issue")
 	}
+	if len(preExisting) > 0 {
+		counted += fmt.Sprintf(", %d pre-existing", len(preExisting))
+	}
 	if len(minor) > 0 {
 		counted += fmt.Sprintf(", %d minor", len(minor))
 	}
+	found := counted
+	missed := slices.ContainsFunc(denials, claude.Denial.ReadsChange)
 	switch {
 	case len(issues) > 0:
 		step.Failed(counted)
-	case len(denials) > 0:
-		// a refused call can be what the code asked for
-		step.Failed(output.Count(len(denials), "tool call") + " refused; it may have missed the change")
-		r.refused(denials)
-		return nil
+	case missed:
+		refused := output.Count(len(denials), "tool call") + " refused; it may have missed the change"
+		step.Failed(refused)
+		found += ". " + refused
 	default:
 		step.Ok(counted)
 	}
 	r.refused(denials)
+	if missed && len(findings) == 0 {
+		// a failed review with nothing to write leaves the file of an earlier one
+		return nil
+	}
+	var pairs [][2]string
+	for _, finding := range slices.Concat(issues, preExisting) {
+		pairs = append(pairs, [2]string{finding.Place(), finding.Heading()})
+	}
 	r.P.Pairs(pairs)
-	return r.handOver(counted, issues, minor)
+	return r.handOver(found, issues, preExisting, minor)
 }
 
 // refused shows each tool call that the permissions refused the review.

@@ -18,30 +18,30 @@ import (
 const handoverFile = "review-findings.md"
 
 // handOver replaces the findings file of an earlier review in the exchange folder of the project's memory with the
-// issues and the minor ones, as counted, and says where they are; without any, the file goes.
-func (r *reviewing) handOver(counted string, issues, minor []claude.Finding) error {
+// issues, the pre-existing and the minor ones, and says where they are; without any, the file goes.
+func (r *reviewing) handOver(found string, issues, preExisting, minor []claude.Finding) error {
 	folder := filepath.Join(r.Memory.Folder, claude.Exchange)
 	path := filepath.Join(folder, handoverFile)
 	// what is there can be a link from the branch, which a write would follow
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if len(issues)+len(minor) == 0 {
+	if len(issues)+len(preExisting)+len(minor) == 0 {
 		return nil
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "# Issues found by cortex review\n\n%s, %s (%s..%s), %s.\nClaude Code's /code-review at depth %s found %s.\n",
-		r.repo, r.about, git.Short(r.from), git.Short(r.to), time.Now().Format(time.RFC3339), r.depth, counted)
+		r.repo, r.about, git.Short(r.from), git.Short(r.to), time.Now().Format(time.RFC3339), r.depth, found)
 	for _, group := range []struct {
 		heading  string
 		findings []claude.Finding
-	}{{"Issues", issues}, {"Minor issues", minor}} {
+	}{{"Issues", issues}, {"Pre-existing issues", preExisting}, {"Minor issues", minor}} {
 		if len(group.findings) > 0 {
 			fmt.Fprintf(&text, "\n## %s\n", group.heading)
 		}
 		for _, finding := range group.findings {
 			fmt.Fprintf(&text, "\n### %s %s\n", finding.Place(), finding.Heading())
-			if finding.Minor() {
+			if finding.Severity == claude.Nit {
 				fmt.Fprintf(&text, "\nSeverity: %s\n", finding.Severity)
 			}
 			if details := finding.Details(); details != "" {
