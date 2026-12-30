@@ -1,4 +1,4 @@
-// The findings file: what the review found goes to the project's session as a file in its exchange folder.
+// The findings file, which the project's session reads in its exchange folder.
 package review
 
 import (
@@ -14,14 +14,11 @@ import (
 	"cortex/internal/git"
 )
 
-// handoverFile is the file in the exchange folder that the issues go to.
-const handoverFile = "review-findings.md"
+const findingsFile = "review-findings.md"
 
-// handOver replaces the findings file of an earlier review in the exchange folder of the project's memory with the
-// issues, the pre-existing and the minor ones, and says where they are; without any, the file goes.
 func (r *reviewing) handOver(found string, issues, preExisting, minor []claude.Finding) error {
 	folder := filepath.Join(r.Memory.Folder, claude.Exchange)
-	path := filepath.Join(folder, handoverFile)
+	path := filepath.Join(folder, findingsFile)
 	// what is there can be a link from the branch, which a write would follow
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -63,6 +60,6 @@ func (r *reviewing) handOver(found string, issues, preExisting, minor []claude.F
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	r.P.Text("Details in " + r.P.Path(path))
+	r.P.Text("Details in " + r.P.PathShown(path))
 	return nil
 }

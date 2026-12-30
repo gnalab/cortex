@@ -14,7 +14,7 @@ var (
 
 const evaluated = "derivation evaluated to "
 
-// The last line of a failed run with --keep-going, which says nothing of its own.
+// the last line of a failed run with --keep-going, which says nothing of its own
 const summary = "error: some errors were encountered during the evaluation"
 
 type result struct {
@@ -23,7 +23,6 @@ type result struct {
 	details []string
 }
 
-// parseNix returns a result per check in the order Nix evaluated them, and false if the output isn't Nix's.
 func parseNix(output string) ([]*result, bool) {
 	var results []*result
 	byName := map[string]*result{}
@@ -58,5 +57,6 @@ func parseNix(output string) ([]*result, bool) {
 			failing = nil
 		}
 	}
+	// without a result, the output isn't Nix's
 	return results, len(results) > 0
 }

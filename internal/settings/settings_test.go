@@ -1,4 +1,4 @@
-// Test of the settings: the three places, the names, and the state of a project's file that counts.
+// Test of the settings.
 package settings_test
 
 import (
@@ -13,8 +13,7 @@ import (
 	"cortex/internal/settings"
 )
 
-// pushed is a repo whose origin has two branches, the first one the default, each with its name as repo.check. A third
-// one is checked out, pushed and tracked, and has commits and changes of its own.
+// each branch has pushed its own name as repo.check, and has a commit that isn't pushed
 func pushed(t *testing.T, branch, other string) *gittest.Repo {
 	t.Helper()
 	repo := gittest.New(t, "weather")
@@ -36,7 +35,6 @@ func pushed(t *testing.T, branch, other string) *gittest.Repo {
 	return repo
 }
 
-// project makes a repo whose project's file has the content, committed.
 func project(content string) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		repo := gittest.New(t, "weather")
@@ -47,12 +45,11 @@ func project(content string) func(t *testing.T) string {
 
 func TestSettings(t *testing.T) {
 	cases := []struct {
-		name string
-		// setup makes the repo cortex runs in, and the user's settings if the case has any.
+		name  string
 		setup func(t *testing.T) string
 		check string
 		plain bool
-		// mounts are the container's extra_mounts, from the home folder.
+		// from the home folder
 		mounts   []string
 		noMemory bool
 		mistake  string

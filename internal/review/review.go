@@ -1,5 +1,4 @@
-// Package review is cortex review: Claude reviews the current branch, or everything on the remote's default branch since
-// a tag or commit.
+// Package review is cortex review: Claude reviews the current branch, or the default branch since a tag or commit.
 package review
 
 import (
@@ -13,7 +12,6 @@ import (
 	"cortex/internal/way"
 )
 
-// Name is the command's name, which its step has too.
 const Name = "review"
 
 const usage = "cortex review [<since>] [<options>]"
@@ -28,7 +26,6 @@ review.command gets the command line of the review as one argument, for sh -c.
   --depth <depth>   ` + output.List(settings.Depths, "or") + `; default: review.depth
   --dry-run         shows the command, reviews nothing`
 
-// Run is cortex review in the current repo.
 func Run(p *output.Printer, arguments []string) int {
 	options := flag.NewFlagSet(Name, flag.ContinueOnError)
 	depth := options.String("depth", "", "")
@@ -60,12 +57,9 @@ func Run(p *output.Printer, arguments []string) int {
 
 type reviewing struct {
 	*way.Way
-	// depth is that of --depth, or else the settings'.
-	depth settings.Depth
-	// repo is the repo's name, and about what is reviewed, as the first line names it.
+	depth       settings.Depth
 	repo, about string
-	// from is the last commit before what is reviewed, and to the last one of it.
-	from, to string
+	from, to    string
 }
 
 func (r *reviewing) run(since []string, dryRun bool) error {
@@ -75,7 +69,7 @@ func (r *reviewing) run(since []string, dryRun bool) error {
 	if r.Settings.Review.Command == "" {
 		return errors.New("review.command is not set")
 	}
-	if err := r.find(since); err != nil {
+	if err := r.findRange(since); err != nil {
 		return err
 	}
 	if r.depth.String() == "" {
@@ -96,15 +90,13 @@ func (r *reviewing) run(since []string, dryRun bool) error {
 		return nil
 	case dryRun:
 		r.P.Skipped(Name, "dry run")
-		r.P.Command(r.shown())
+		r.P.Command(r.commandShown())
 		return nil
 	}
 	return r.review()
 }
 
-// find finds what is reviewed: the target branch since the tag or commit given, or the current branch since it left the
-// target branch.
-func (r *reviewing) find(since []string) error {
+func (r *reviewing) findRange(since []string) error {
 	current := ""
 	if len(since) == 0 {
 		var err error
@@ -112,10 +104,10 @@ func (r *reviewing) find(since []string) error {
 			return err
 		}
 	}
-	if _, err := r.Origin(); err != nil {
+	if _, err := r.RemoteAddress(); err != nil {
 		return err
 	}
-	target, newest, err := r.Target(r.Repo, git.Remote)
+	target, newest, err := r.FetchTarget(r.Repo, git.Remote)
 	if err != nil {
 		return err
 	}

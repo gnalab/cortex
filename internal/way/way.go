@@ -1,4 +1,4 @@
-// Package way holds a repo with its remote for cortex pr and cortex review, and the git steps that bring a branch there.
+// Package way brings a branch to the remote of its repo, for cortex pr and cortex review.
 package way
 
 import (
@@ -19,8 +19,7 @@ import (
 	"cortex/internal/settings"
 )
 
-// Way is a repo on its way to its remote, with its settings and its memory. Until ReadProject, the settings are the
-// user's alone and the memory is empty.
+// until ReadProject, the settings are the user's alone and the memory is empty
 type Way struct {
 	P        *output.Printer
 	Repo     *git.Repo
@@ -28,7 +27,6 @@ type Way struct {
 	Memory   memory.Memory
 }
 
-// Open is the way of the repo in the current folder.
 func Open(p *output.Printer) (*Way, error) {
 	repo, err := git.Here()
 	if err != nil {
@@ -41,8 +39,7 @@ func Open(p *output.Printer) (*Way, error) {
 	return &Way{P: p, Repo: repo, Settings: found}, nil
 }
 
-// Origin is the address of the remote.
-func (w *Way) Origin() (string, error) {
+func (w *Way) RemoteAddress() (string, error) {
 	address, err := w.Repo.Git("remote", "get-url", git.Remote)
 	if err != nil {
 		return "", errors.New("remote '" + git.Remote + "' not found")
@@ -50,13 +47,12 @@ func (w *Way) Origin() (string, error) {
 	return address, nil
 }
 
-// Target brings the remote-tracking branches up to date, and returns the remote's default branch and the commit it has.
-// The remote is reached as from and at: the repo here, signed in if that needs it, and the remote's name or its address.
-func (w *Way) Target(from *git.Repo, at string) (branch, commit string, err error) {
+// from is the repo here, signed in if the remote needs it, and at is the remote's name or its address
+func (w *Way) FetchTarget(from *git.Repo, at string) (branch, commit string, err error) {
 	// branches the forge deleted, such as a merged pull request's, go from the remote-tracking refs too
 	fetch := []string{"fetch", "--quiet", "--prune", at}
 	if at != git.Remote {
-		fetch = []string{"fetch", "--quiet", "--prune", "--no-tags", at, "+refs/heads/*:" + git.Tracking("*")}
+		fetch = []string{"fetch", "--quiet", "--prune", "--no-tags", at, "+refs/heads/*:" + git.TrackingRef("*")}
 	}
 	if _, err := from.Git(fetch...); err != nil {
 		return "", "", err
@@ -73,21 +69,20 @@ func (w *Way) Target(from *git.Repo, at string) (branch, commit string, err erro
 	if branch == "" {
 		return "", "", errors.New(git.Remote + " has no default branch")
 	}
-	commit, found := w.Repo.Resolved(git.Tracking(branch))
+	commit, found := w.Repo.Resolved(git.TrackingRef(branch))
 	if !found {
-		return "", "", errors.New(w.Name(branch) + " not found")
+		return "", "", errors.New(w.RemoteBranch(branch) + " not found")
 	}
 	return branch, commit, nil
 }
 
-// ReadProject adds the project's settings and finds its memory, from the remote's default branch as Target brought it.
+// FetchTarget has to have fetched the branch
 func (w *Way) ReadProject(branch string) error {
 	var err error
 	w.Settings, w.Memory, err = settings.AsPushed(w.Repo, branch)
 	return err
 }
 
-// Current is the branch checked out; without one, the call lacks a name, and the error shows its usage.
 func (w *Way) Current(usage string) (string, error) {
 	branch, found := w.Repo.CheckedOut()
 	if !found {
@@ -96,29 +91,24 @@ func (w *Way) Current(usage string) (string, error) {
 	return branch, nil
 }
 
-// InSession tells whether cortex runs in a session.
 func InSession() bool {
 	return os.Getenv(hooks.ProjectVariable) != ""
 }
 
-// NotInSession is the error of a call that only works outside a session, named as it is typed.
 func NotInSession(call string) error {
 	return errors.New(call + " runs on your machine, not in a session")
 }
 
-// Name is the remote-tracking branch as the owner would type it.
-func (w *Way) Name(branch string) string {
+func (w *Way) RemoteBranch(branch string) string {
 	return git.Remote + "/" + branch
 }
 
-// Worktree checks out a commit in a temporary folder of its own, and returns it with the function that removes it.
+// the caller has to call the function, which removes the worktree
 func (w *Way) Worktree(commit string) (*git.Repo, func(), error) {
 	return w.worktree(commit, nil)
 }
 
-// WorktreeApart is Worktree for someone else's commit: git apart from the owner's settings writes its files, so no
-// filter or conversion that a setting or an attribute names runs on them, and the check sees the files the change
-// showed.
+// no filter of a setting or an attribute runs on someone else's files, and the check sees what the change showed
 func (w *Way) WorktreeApart(commit string, apart *git.Apart) (*git.Repo, func(), error) {
 	return w.worktree(commit, apart)
 }
@@ -160,7 +150,6 @@ func (w *Way) worktree(commit string, apart *git.Apart) (*git.Repo, func(), erro
 	return at, remove, nil
 }
 
-// Check runs the repo's check in a checkout of what goes onto target, and tells whether it passed. A change that removes the flake the default check needs fails, since nothing would be checked.
 func (w *Way) Check(at *git.Repo, target string) bool {
 	command := w.Settings.Repo.Check
 	if settings.WithoutFlake(command, at.Top) {
@@ -169,24 +158,23 @@ func (w *Way) Check(at *git.Repo, target string) bool {
 			w.P.Error(err)
 			return false
 		}
+		// the default check would pass without checking anything
 		if had {
 			w.P.Failed(check.Step, settings.FlakeFile+" removed", "the checks need it")
 			return false
 		}
 	}
-	return check.Command(w.P, at, command)
+	return check.RunCommand(w.P, at, command)
 }
 
-// Signs tells whether git is set to sign commits.
 func (w *Way) Signs() bool {
 	signing, _ := w.Repo.Git("config", "--type=bool", "commit.gpgSign")
 	return signing == "true"
 }
 
-// CommitTree is the command that makes a commit of a tree; commit.gpgSign doesn't apply to commit-tree, so it signs
-// with -S if it should.
-func (w *Way) CommitTree(tree string, parents []string, message string, signs bool) []string {
+func (w *Way) CommitTreeArguments(tree string, parents []string, message string, signs bool) []string {
 	arguments := []string{"commit-tree"}
+	// commit.gpgSign doesn't apply to commit-tree
 	if signs {
 		arguments = append(arguments, "-S")
 	}
@@ -197,9 +185,8 @@ func (w *Way) CommitTree(tree string, parents []string, message string, signs bo
 	return append(arguments, "-m", message)
 }
 
-// Same tells whether an earlier commit is the one made now: the same tree, parents and message. The hashes differ by
-// the time, and a signature differs each time.
-func (w *Way) Same(earlier, commit string) (bool, error) {
+// the hashes differ by the time, and a signature differs each time
+func (w *Way) SameCommit(earlier, commit string) (bool, error) {
 	if earlier == "" {
 		return false, nil
 	}
@@ -214,10 +201,8 @@ func (w *Way) Same(earlier, commit string) (bool, error) {
 	return parts[0] == parts[1], nil
 }
 
-// ErrEmptyTitle is a text that comes back from Edit without a title, which stops the command.
 var ErrEmptyTitle = errors.New("aborting due to empty title")
 
-// Edit opens the text in the editor git uses, and returns it as saved.
 func (w *Way) Edit(text string) (string, error) {
 	file, err := os.CreateTemp("", "cortex-text-*.txt")
 	if err != nil {
@@ -240,8 +225,6 @@ func (w *Way) Edit(text string) (string, error) {
 	return string(edited), err
 }
 
-// Confirm asks the question, which names the action; with yes it doesn't ask, and a dry run lists the commands and
-// requests instead.
 func (w *Way) Confirm(question string, commands []string, yes, dryRun bool) bool {
 	if !dryRun {
 		return yes || w.P.Ask(question)
@@ -252,7 +235,6 @@ func (w *Way) Confirm(question string, commands []string, yes, dryRun bool) bool
 	return false
 }
 
-// worktree is a folder of the repo with the branch checked out there, or "".
 type worktree struct{ folder, branch string }
 
 func (w *Way) worktrees() ([]worktree, error) {
@@ -269,8 +251,8 @@ func (w *Way) worktrees() ([]worktree, error) {
 	return found, err
 }
 
-// CheckedOut is the folder of the worktree that has the branch checked out, or "".
-func (w *Way) CheckedOut(branch string) (string, error) {
+// "" if there is none
+func (w *Way) WorktreeOf(branch string) (string, error) {
 	worktrees, err := w.worktrees()
 	for _, tree := range worktrees {
 		if tree.branch == branch {
@@ -280,8 +262,7 @@ func (w *Way) CheckedOut(branch string) (string, error) {
 	return "", err
 }
 
-// underway are the files in which git notes the branches that a rebase or a bisect holds, for which a worktree counts
-// as having no branch checked out. git branch --force refuses to move those.
+// git notes here the branches that a rebase or a bisect holds, while their worktree counts as having none checked out
 var underway = []struct{ file, name string }{
 	{"rebase-merge/head-name", "rebased"},
 	{"rebase-merge/update-refs", "rebased"},
@@ -289,7 +270,6 @@ var underway = []struct{ file, name string }{
 	{"BISECT_START", "bisected"},
 }
 
-// free returns an error if a rebase or a bisect holds the branch, which would find it elsewhere when it goes on.
 func (w *Way) free(branch string) error {
 	worktrees, err := w.worktrees()
 	if err != nil {
@@ -302,14 +282,15 @@ func (w *Way) free(branch string) error {
 			continue
 		}
 		for _, state := range underway {
-			path, err := at.Path(state.file)
+			path, err := at.GitPath(state.file)
 			if err != nil {
 				return err
 			}
 			content, _ := os.ReadFile(path)
 			for line := range strings.Lines(string(content)) {
 				if strings.TrimPrefix(strings.TrimSpace(line), "refs/heads/") == branch {
-					return fmt.Errorf("%s is being %s in %s", branch, state.name, w.P.Paths(tree.folder))
+					// the rebase or the bisect would find the branch elsewhere when it goes on
+					return fmt.Errorf("%s is being %s in %s", branch, state.name, w.P.HomeAsTilde(tree.folder))
 				}
 			}
 		}
@@ -317,17 +298,12 @@ func (w *Way) free(branch string) error {
 	return nil
 }
 
-// Follow is a local branch that comes along when cortex moves the branch on from old to new.
 type Follow struct {
 	w                *Way
 	branch, old, new string
-	// worktree has the branch checked out; its files that new changes come along.
-	worktree string
+	worktree         string
 }
 
-// Following tells how a local branch comes along to new. One that is gone, elsewhere than at old, or held by a rebase
-// or a bisect is an error; one checked out in a worktree has to have the files that new changes as they are at old, there
-// and in its index, and no other file where new has one.
 func (w *Way) Following(branch, old, new string) (*Follow, error) {
 	f := &Follow{w: w, branch: branch, old: old, new: new}
 	local, found := w.Repo.Resolved("refs/heads/" + branch)
@@ -341,7 +317,7 @@ func (w *Way) Following(branch, old, new string) (*Follow, error) {
 		return nil, err
 	}
 	var err error
-	if f.worktree, err = w.CheckedOut(branch); err != nil || f.worktree == "" {
+	if f.worktree, err = w.WorktreeOf(branch); err != nil || f.worktree == "" {
 		return f, err
 	}
 	at, err := git.Open(f.worktree)
@@ -356,13 +332,12 @@ func (w *Way) Following(branch, old, new string) (*Follow, error) {
 	}
 	if !clear {
 		return nil, output.FilesProblem(fmt.Sprintf("%s is checked out in %s with changes that would be overwritten",
-			branch, w.P.Paths(f.worktree)), files)
+			branch, w.P.HomeAsTilde(f.worktree)), files)
 	}
 	return f, nil
 }
 
-// inTheWay are the files of the work tree that would be overwritten if it moved on from old to new, and whether it is
-// clear to move. If git refuses for a reason that no file shows, such as one marked as unchanged, they are its words.
+// true if nothing is in the way
 func inTheWay(at *git.Repo, old, new string) ([]string, bool, error) {
 	files, err := untracked(at, old, new)
 	if err != nil {
@@ -387,6 +362,7 @@ func inTheWay(at *git.Repo, old, new string) ([]string, bool, error) {
 			}
 		}
 	}
+	// git refused for a reason that no file shows, such as one marked as unchanged
 	if len(files) == 0 {
 		return output.Lines(refused.Error()), false, nil
 	}
@@ -394,8 +370,7 @@ func inTheWay(at *git.Repo, old, new string) ([]string, bool, error) {
 	return slices.Compact(files), false, nil
 }
 
-// untracked are the files that git doesn't track where new has one that old lacks. read-tree looks out for those
-// itself, but takes one that git ignores for worthless; such a file is left out if it has the content that new has.
+// read-tree looks out for untracked files itself, but takes one that git ignores for worthless
 func untracked(at *git.Repo, old, new string) ([]string, error) {
 	added, err := at.Paths("diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", old, new)
 	if err != nil || len(added) == 0 {
@@ -412,12 +387,12 @@ func untracked(at *git.Repo, old, new string) ([]string, error) {
 	var found []string
 	for _, path := range added {
 		// the path itself, a file or link where it needs a folder, or the files of a folder where it needs a file
-		filepath.WalkDir(filepath.Join(at.Top, firstFile(at.Top, path)), func(there string, entry fs.DirEntry, err error) error {
+		filepath.WalkDir(filepath.Join(at.Top, firstNonFolder(at.Top, path)), func(there string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return nil
 			}
 			there, _ = filepath.Rel(at.Top, there)
-			if !tracked[there] && !(there == path && entry.Type().IsRegular() && same(at, new, path)) {
+			if !tracked[there] && !(there == path && entry.Type().IsRegular() && ignoredWithSameContent(at, new, path)) {
 				found = append(found, there)
 			}
 			return nil
@@ -427,8 +402,7 @@ func untracked(at *git.Repo, old, new string) ([]string, error) {
 	return slices.Compact(found), nil
 }
 
-// firstFile is the path, or the first part of it that is no folder, without following a link.
-func firstFile(top, path string) string {
+func firstNonFolder(top, path string) string {
 	for i, letter := range path {
 		if letter != '/' {
 			continue
@@ -440,8 +414,7 @@ func firstFile(top, path string) string {
 	return path
 }
 
-// same tells whether git ignores the file and it has the content that the commit has at its path.
-func same(at *git.Repo, commit, path string) bool {
+func ignoredWithSameContent(at *git.Repo, commit, path string) bool {
 	if _, err := at.Git("check-ignore", "--quiet", "--", path); err != nil {
 		return false
 	}
@@ -450,8 +423,6 @@ func same(at *git.Repo, commit, path string) bool {
 	return err == nil && here == there
 }
 
-// Run moves the branch, and the files of the worktree that has it checked out; if the branch moved meanwhile, the
-// files go back, so that they, the index and the branch agree.
 func (f *Follow) Run() error {
 	var at *git.Repo
 	if f.worktree != "" {
@@ -464,6 +435,7 @@ func (f *Follow) Run() error {
 		}
 	}
 	_, err := f.w.Repo.Git("update-ref", "refs/heads/"+f.branch, f.new, f.old)
+	// the branch moved meanwhile: the files go back, so that they, the index and the branch agree
 	if err != nil && at != nil {
 		if _, back := at.Git("read-tree", "-m", "-u", f.new, f.old); back != nil {
 			return errors.Join(err, back)

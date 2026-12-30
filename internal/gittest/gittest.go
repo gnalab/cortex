@@ -1,5 +1,4 @@
-// Package gittest makes temporary git repos for tests, with the user's own configuration out of reach, and runs
-// cortex's commands.
+// Package gittest makes temporary git repos for tests and runs cortex's commands in them.
 package gittest
 
 import (
@@ -15,13 +14,11 @@ import (
 	"cortex/internal/settings"
 )
 
-// Contributor is the author of a commit of someone else, such as one of a pull request.
 const Contributor = "Contributor <contributor@example.org>"
 
-// LeakedKey is a file's content that gitleaks' AWS rule takes for a key, in parts so that a scan of this file finds none.
+// gitleaks' AWS rule takes it for a key; it is in parts, so that a scan of this file finds none
 const LeakedKey = "key = \"AKIA" + "QYLPMN5HHHFPZAM2\"\n"
 
-// Isolate gives the test a home of its own, an empty git configuration and a fixed identity, and returns the home.
 func Isolate(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -47,7 +44,6 @@ func Isolate(t *testing.T) string {
 	return home
 }
 
-// Run runs a program in folder and returns its output; the test fails if it exits with an error.
 func Run(t *testing.T, folder string, name string, arguments ...string) string {
 	t.Helper()
 	command := exec.Command(name, arguments...)
@@ -59,7 +55,6 @@ func Run(t *testing.T, folder string, name string, arguments ...string) string {
 	return strings.TrimSuffix(string(output), "\n")
 }
 
-// StandIn puts a program of that name first on PATH, which runs the lines of script with sh.
 func StandIn(t *testing.T, name, script string) {
 	t.Helper()
 	folder := t.TempDir()
@@ -69,13 +64,11 @@ func StandIn(t *testing.T, name, script string) {
 	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// Repo is a temporary repo.
 type Repo struct {
 	t   *testing.T
 	Top string
 }
 
-// New makes a repo with the branch main in a new folder of that name.
 func New(t *testing.T, name string) *Repo {
 	t.Helper()
 	top := filepath.Join(t.TempDir(), name)
@@ -83,7 +76,6 @@ func New(t *testing.T, name string) *Repo {
 	return &Repo{t: t, Top: top}
 }
 
-// Bare makes a bare repo to push to, and returns its path.
 func Bare(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "remote.git")
@@ -91,13 +83,11 @@ func Bare(t *testing.T) string {
 	return path
 }
 
-// Git runs git in the repo.
 func (r *Repo) Git(arguments ...string) string {
 	r.t.Helper()
 	return Run(r.t, r.Top, "git", arguments...)
 }
 
-// Write writes a file with the folders it lies in.
 func Write(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -108,13 +98,11 @@ func Write(t *testing.T, path, content string) {
 	}
 }
 
-// UserSettings writes the user's settings file.
 func UserSettings(t *testing.T, content string) {
 	t.Helper()
 	Write(t, settings.UserFile(), content)
 }
 
-// Write writes files into the repo, given as path and content.
 func (r *Repo) Write(files map[string]string) {
 	r.t.Helper()
 	for path, content := range files {
@@ -122,7 +110,6 @@ func (r *Repo) Write(files map[string]string) {
 	}
 }
 
-// Read returns a file's content.
 func (r *Repo) Read(path string) string {
 	r.t.Helper()
 	content, err := os.ReadFile(filepath.Join(r.Top, path))
@@ -132,7 +119,6 @@ func (r *Repo) Read(path string) string {
 	return string(content)
 }
 
-// Commit writes files, adds them and commits them.
 func (r *Repo) Commit(message string, files map[string]string) {
 	r.t.Helper()
 	r.Write(files)
@@ -140,19 +126,17 @@ func (r *Repo) Commit(message string, files map[string]string) {
 	r.Git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", message)
 }
 
-// State is what a run of cortex could change in the repo and in its remote, if one is given: the refs other than the
-// remote-tracking branches, HEAD, the index, the work tree and the remote's refs.
 func (r *Repo) State(remote string) string {
 	r.t.Helper()
-	state := []string{r.Git("for-each-ref", "--format=%(refname) %(objectname)", "--exclude=refs/remotes"), r.Files()}
+	// every ref but the remote-tracking branches, since a rebase can also write notes
+	state := []string{r.Git("for-each-ref", "--format=%(refname) %(objectname)", "--exclude=refs/remotes"), r.CheckoutState()}
 	if remote != "" {
 		state = append(state, Run(r.t, remote, "git", "for-each-ref", "--format=%(refname) %(objectname)"))
 	}
 	return strings.Join(state, "\n")
 }
 
-// Files is HEAD, the index and the work tree.
-func (r *Repo) Files() string {
+func (r *Repo) CheckoutState() string {
 	r.t.Helper()
 	return strings.Join([]string{
 		r.Git("rev-parse", "--symbolic-full-name", "HEAD"),
@@ -164,8 +148,6 @@ func (r *Repo) Files() string {
 	}, "\n")
 }
 
-// WithOrigin makes a repo with a first commit of files on main, and a bare origin that has it as main; it returns
-// the repo and the origin's path.
 func WithOrigin(t *testing.T, name string, files map[string]string) (*Repo, string) {
 	t.Helper()
 	repo := New(t, name)
@@ -173,8 +155,6 @@ func WithOrigin(t *testing.T, name string, files map[string]string) (*Repo, stri
 	return repo, repo.AddOrigin("main")
 }
 
-// AddOrigin gives the repo a bare origin with its branches and that default branch, which origin/HEAD names; it returns
-// the origin's path.
 func (r *Repo) AddOrigin(branch string) string {
 	r.t.Helper()
 	remote := Bare(r.t)
@@ -185,27 +165,22 @@ func (r *Repo) AddOrigin(branch string) string {
 	return remote
 }
 
-// gitlinkMark starts the content that Gitlink gives, which no file of a test has.
+// only CommitOn reads these marks, Commit writes them into the file; the NUL sets them apart from a test's content
 const gitlinkMark = "\x00gitlink "
 
-// Removed is a content for CommitOn that removes the file.
 const Removed = "\x00removed"
 
-// executableMark starts the content that Executable gives.
 const executableMark = "\x00executable "
 
-// Executable is a content for CommitOn that makes the file executable, mode 100755, with the content given.
 func Executable(content string) string {
 	return executableMark + content
 }
 
-// Gitlink is a content for CommitOn that makes the path a submodule's pointer to the commit, mode 160000.
 func Gitlink(commit string) string {
 	return gitlinkMark + commit
 }
 
-// CommitOn commits files on top of a revision, by the author if one is given, in a checkout of its own, so the
-// repo's HEAD, index and work tree stay as they are; it returns the commit.
+// in a checkout of its own, so that the repo's HEAD, index and work tree stay as they are
 func (r *Repo) CommitOn(revision, message string, files map[string]string, author ...string) string {
 	r.t.Helper()
 	folder := filepath.Join(r.t.TempDir(), "commit")
@@ -245,26 +220,22 @@ func (r *Repo) CommitOn(revision, message string, files map[string]string, autho
 	return commit
 }
 
-// Branch is the branch that OnBranch makes.
 const Branch = "feat/forecast-view"
 
-// OnBranch makes Branch from a revision, without an upstream, and switches to it.
-func (r *Repo) OnBranch(from string) {
+func (r *Repo) StartBranch(from string) {
 	r.t.Helper()
 	r.Git("switch", "--quiet", "--no-track", "-c", Branch, from)
 }
 
-// OnMain commits files on the remote's main, as a merge would, without a word to the repo's remote-tracking branches; it
-// returns the commit.
-func (r *Repo) OnMain(remote, message string, files map[string]string) string {
+// as a merge in the browser: the repo's remote-tracking branches don't show the commit
+func (r *Repo) CommitOnRemote(remote, message string, files map[string]string) string {
 	r.t.Helper()
 	commit := r.CommitOn(Run(r.t, remote, "git", "rev-parse", "main"), message, files)
 	r.Git("push", "--quiet", remote, commit+":refs/heads/main")
 	return commit
 }
 
-// ContainsWrapped is Contains for an error or a hint with a folder or an address of the test in it, whose length decides
-// where the text wraps: at a space, a command after a backslash, or inside a word.
+// the length of a test's folder or address decides where a text wraps: at a space, after a backslash, or inside a word
 func ContainsWrapped(t *testing.T, text string, parts ...string) {
 	t.Helper()
 	for _, part := range parts {
@@ -282,7 +253,6 @@ func ContainsWrapped(t *testing.T, text string, parts ...string) {
 	}
 }
 
-// Contains fails the test for each part that text lacks.
 func Contains(t *testing.T, text string, parts ...string) {
 	t.Helper()
 	for _, part := range parts {

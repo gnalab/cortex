@@ -13,18 +13,14 @@ import (
 	"cortex/internal/process"
 )
 
-// command is review.command with the command line that it runs for the commits from..to.
 func (r *reviewing) command(from, to string) string {
 	return r.Settings.Review.Command + " " + process.Quote(claude.ReviewLine(r.depth.String(), from, to))
 }
 
-// shown is the command as the owner reads it.
-func (r *reviewing) shown() string {
+func (r *reviewing) commandShown() string {
 	return r.command(git.Short(r.from), git.Short(r.to))
 }
 
-// review runs the review and shows its issues. One that fails, that gives no list, or that was refused a call that reads
-// the change and found no issue counts as failed; what else the last one found is shown all the same.
 func (r *reviewing) review() error {
 	step := r.P.Start(Name, r.depth.String())
 	// standard input is the null device, so claude -p doesn't wait for input that never comes
@@ -32,7 +28,7 @@ func (r *reviewing) review() error {
 	var failed *process.Error
 	if errors.As(err, &failed) {
 		step.Failed(fmt.Sprintf("review.command exited with %d", failed.Code))
-		r.P.Command(r.shown())
+		r.P.Command(r.commandShown())
 		// over ssh -tt the remote's errors arrive on standard output, and ssh's own on standard error
 		r.P.Raw(strings.TrimSpace(answer) + "\n" + failed.Stderr)
 		return nil
@@ -45,7 +41,7 @@ func (r *reviewing) review() error {
 	if err != nil {
 		step.Failed(err.Error())
 		r.P.Raw(answer)
-		r.refused(denials)
+		r.showRefused(denials)
 		return nil
 	}
 	var issues, preExisting, minor []claude.Finding
@@ -81,7 +77,7 @@ func (r *reviewing) review() error {
 	default:
 		step.Ok(counted)
 	}
-	r.refused(denials)
+	r.showRefused(denials)
 	if missed && len(findings) == 0 {
 		// a failed review with nothing to write leaves the file of an earlier one
 		return nil
@@ -94,8 +90,7 @@ func (r *reviewing) review() error {
 	return r.handOver(found, issues, preExisting, minor)
 }
 
-// refused shows each tool call that the permissions refused the review.
-func (r *reviewing) refused(denials []claude.Denial) {
+func (r *reviewing) showRefused(denials []claude.Denial) {
 	for _, denial := range denials {
 		r.P.Warning("tool call refused: " + denial.Call())
 	}

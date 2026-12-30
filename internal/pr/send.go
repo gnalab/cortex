@@ -1,4 +1,4 @@
-// The branch on its way out: what it is asked about, its push, the local branch that follows, and its pull request.
+// The branch on its way out: its push, the local branch that follows, and its pull request.
 package pr
 
 import (
@@ -9,7 +9,7 @@ import (
 	"cortex/internal/way"
 )
 
-// follow is how the local branch comes along to commit; nil if there is none, or if it is there.
+// nil if no local branch has to move
 func (m *proposing) follow(s *sending, commit string) (*way.Follow, error) {
 	if s.local == "" || s.local == commit {
 		return nil, nil
@@ -17,29 +17,25 @@ func (m *proposing) follow(s *sending, commit string) (*way.Follow, error) {
 	return m.Following(s.branch, s.local, commit)
 }
 
-// nothingNew tells whether the forge has the branch as it goes out, with its pull request and the same words.
 func (m *proposing) nothingNew(s *sending) bool {
-	return s.commit == s.there && (m.forgejo == nil || s.open != nil && s.words == openMessage(s.open))
+	return s.outgoing == s.remoteCommit && (m.forgejo == nil || s.open != nil && s.words == openMessage(s.open))
 }
 
-// action is what the question asks about, and a dry run ends with, as a phrase.
 func (m *proposing) action(s *sending) string {
 	switch {
 	case m.forgejo == nil:
-		return "push to " + m.to.name + "/" + s.branch
+		return "push to " + m.pushPlace.name + "/" + s.branch
 	case s.open != nil:
 		return fmt.Sprintf("update pull request #%d", s.open.Number)
 	}
 	return "open a pull request into " + m.target
 }
 
-// capitalized is a phrase as the start of a sentence.
 func capitalized(phrase string) string {
 	return strings.ToUpper(phrase[:1]) + phrase[1:]
 }
 
-// request is what the forge is asked for, in words, as a dry run lists it.
-func (m *proposing) request(s *sending) []string {
+func (m *proposing) requestShown(s *sending) []string {
 	switch {
 	case m.forgejo == nil:
 		return nil
@@ -49,52 +45,50 @@ func (m *proposing) request(s *sending) []string {
 	return []string{"then a pull request into " + m.target}
 }
 
-// noRequest tells whether there is no forge to ask for a pull request, and then says why.
-func (m *proposing) noRequest() bool {
+// prints why, which a dry run calls it for
+func (m *proposing) skipsRequest() bool {
 	if m.forgejo == nil {
 		m.P.Skipped(Name, m.noForge)
 	}
 	return m.forgejo == nil
 }
 
-// lease is the option that lets a push replace the branch only at the commit it is expected to have. An address has no
-// remote-tracking branch, so the commit is always named. A branch that goes out as it is replaces nothing, so git
-// itself refuses the push if there is something newer.
 func (s *sending) lease(expected string) []string {
+	// such a branch replaces nothing, so git itself refuses the push if the forge has something newer
 	if s.asIs {
 		return nil
 	}
+	// an address has no remote-tracking branch, so the commit is always named
 	return []string{"--force-with-lease=" + s.branch + ":" + expected}
 }
 
-// pushShown is the push as one would type it after the rebase, or after the merge, which no branch has.
 func (m *proposing) pushShown(s *sending) string {
 	arguments := []string{"push"}
-	if s.there != "" {
-		arguments = append(arguments, s.lease(git.Short(s.there))...)
+	if s.remoteCommit != "" {
+		arguments = append(arguments, s.lease(git.Short(s.remoteCommit))...)
 	}
 	what := s.branch
 	if s.theirs != "" {
+		// no local branch has the merge
 		what = "HEAD:refs/heads/" + s.branch
 	}
-	return git.Shown(append(arguments, m.to.at, what)...)
+	return git.Shown(append(arguments, m.pushPlace.at, what)...)
 }
 
-// send pushes the branch, has the local one follow, and opens or updates the pull request.
 func (m *proposing) send(s *sending) error {
 	// the local branch may have moved while cortex waited for an answer
-	follow, err := m.follow(s, s.commit)
+	follow, err := m.follow(s, s.outgoing)
 	if err != nil {
 		return err
 	}
-	pushed := s.commit != s.there
+	pushed := s.outgoing != s.remoteCommit
 	if pushed {
 		// without a commit after the colon, the branch must not be there yet
-		push := append([]string{"push", "--no-follow-tags"}, s.lease(s.there)...)
-		if _, err := m.to.git.Git(append(push, m.to.at, s.commit+":refs/heads/"+s.branch)...); err != nil {
+		push := append([]string{"push", "--no-follow-tags"}, s.lease(s.remoteCommit)...)
+		if _, err := m.pushPlace.git.Git(append(push, m.pushPlace.at, s.outgoing+":refs/heads/"+s.branch)...); err != nil {
 			return err
 		}
-		detail, err := m.sent(s)
+		detail, err := m.pushDetail(s)
 		if err != nil {
 			return err
 		}
@@ -110,29 +104,27 @@ func (m *proposing) send(s *sending) error {
 	return m.pullRequest(s, pushed)
 }
 
-// sent names what was pushed: the branch, with the fork it went into, and outside a session whether it is signed.
-func (m *proposing) sent(s *sending) (string, error) {
+func (m *proposing) pushDetail(s *sending) (string, error) {
 	detail := s.branch
-	if m.to.name != git.Remote {
-		detail = m.to.name + " " + detail
+	if m.pushPlace.name != git.Remote {
+		detail = m.pushPlace.name + " " + detail
 	}
 	if m.session {
 		return detail, nil
 	}
-	unsigned, err := m.unsigned(s.commit)
+	unsigned, err := m.hasUnsigned(s.outgoing)
 	if unsigned {
 		return detail + ", not signed", err
 	}
 	return detail + ", signed", err
 }
 
-// pullRequest opens the pull request, or gives the open one its words where they changed.
 func (m *proposing) pullRequest(s *sending, pushed bool) error {
-	if m.noRequest() {
+	if m.skipsRequest() {
 		return nil
 	}
 	if s.open == nil {
-		pull, err := m.forgejo.Open(m.forgejo.Head(m.to.repo, s.branch), m.target, s.words.title, s.words.text)
+		pull, err := m.forgejo.Open(m.forgejo.Head(m.pushPlace.fullName, s.branch), m.target, s.words.title, s.words.text)
 		if err != nil {
 			return err
 		}

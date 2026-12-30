@@ -1,5 +1,4 @@
-// Test of cortex check: the Nix checks that pass counted and each failed one named, another command's output as it
-// is, and keys in commits not pushed.
+// Test of cortex check.
 package check_test
 
 import (
@@ -15,11 +14,10 @@ import (
 	"cortex/internal/output"
 )
 
-// printedVariable names the file the output goes to, so that a check can show what was printed before it ran.
+// the file the output goes to, so that a check can show what was printed before it ran
 const printedVariable = "PRINTED"
 
-// unevaluatedVariable names the recorded output of a flake Nix couldn't evaluate, so that the command in its row is as
-// wide wherever the tests run.
+// a variable, so that the command in its row is as wide wherever the tests run
 const unevaluatedVariable = "UNEVALUATED"
 
 func TestCheck(t *testing.T) {
@@ -27,16 +25,13 @@ func TestCheck(t *testing.T) {
 		name      string
 		check     string
 		arguments []string
-		// memory says that the repo holds the memories of all projects.
-		memory bool
-		// commits makes the repo's history beyond its first commit, which is pushed, and returns more of what the output
-		// contains.
+		isMemory  bool
+		// returns more of what the output has to contain
 		commits  func(t *testing.T, repo *gittest.Repo) []string
 		want     string
 		contains []string
-		// absent is a part the output must not hold.
-		absent string
-		code   int
+		absent   string
+		code     int
 	}{
 		{
 			name:  "Nix output with two failed checks",
@@ -141,9 +136,9 @@ Ends with 1 if a check fails or a key is found.
 			code:     1,
 		},
 		{
-			name:   "a key in a memory with a repo of its own, beside one that is pushed",
-			check:  "true",
-			memory: true,
+			name:     "a key in a memory with a repo of its own, beside one that is pushed",
+			check:    "true",
+			isMemory: true,
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
 				repo.Commit("chore: an old note", map[string]string{"projects/weather/aws.txt": gittest.LeakedKey})
 				repo.Git("push", "--quiet", "origin", "main")
@@ -268,7 +263,7 @@ Ends with 1 if a check fails or a key is found.
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
 				// gitleaks takes a line with the word commit before a diff for a commit's
 				const file = "src/commits.go"
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: five", map[string]string{file: "five\n"})
 				repo.Git("switch", "--quiet", "main")
 				repo.Commit("feat: six", map[string]string{file: "six\n"})
@@ -284,7 +279,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a key that only a merge of three brings, beside one it takes over from a pushed branch, each named once",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: a view", map[string]string{"pushed.txt": gittest.LeakedKey})
 				repo.Git("push", "--quiet", "origin", gittest.Branch)
 				repo.Commit("feat: a key", map[string]string{"aws.txt": gittest.LeakedKey})
@@ -302,7 +297,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a pushed key that a merge takes over without a change of its own",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: a view", map[string]string{"pushed.txt": gittest.LeakedKey})
 				repo.Git("push", "--quiet", "origin", gittest.Branch)
 				repo.Git("switch", "--quiet", "main")
@@ -316,7 +311,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a key that a parent has in a file git takes for binary, and the merge in one of text",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: other", map[string]string{"other.txt": "other\n"})
 				repo.Git("switch", "--quiet", "main")
 				repo.Commit("feat: binary", map[string]string{"aws.txt": gittest.LeakedKey + "\x00\n"})
@@ -331,7 +326,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a key below a line that a parent ends with",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: a name", map[string]string{"api.txt": "api_key =\n"})
 				repo.Git("switch", "--quiet", "main")
 				repo.Commit("feat: other", map[string]string{"other.txt": "other\n"})
@@ -364,7 +359,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a gitleaks that ends without a report on the merges",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				notOnMerges(t, repo, "clean\n")
+				gitleaksSkipsMerges(t, repo, "clean\n")
 				return nil
 			},
 			contains: []string{"failed  keys     scan failed\n\n  gitleaks exited with 0\n"},
@@ -374,7 +369,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a key beside merges that gitleaks can't read",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				notOnMerges(t, repo, gittest.LeakedKey)
+				gitleaksSkipsMerges(t, repo, gittest.LeakedKey)
 				return []string{"\n  " + repo.Git("rev-parse", "HEAD~1")[:7] + " aws.txt:1  aws-access-token\n"}
 			},
 			contains: []string{"failed  keys     1 leak found\n"},
@@ -384,7 +379,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a key that a merge brings to a file that was binary in a parent",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				repo.OnBranch("main")
+				repo.StartBranch("main")
 				repo.Commit("feat: binary", map[string]string{"aws.txt": "a\x00b\n"})
 				repo.Git("switch", "--quiet", "main")
 				repo.Commit("feat: text", map[string]string{"aws.txt": "text\n"})
@@ -452,7 +447,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a partial clone, which fetches what the search needs",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				partial(t, repo)
+				makePartialClone(t, repo)
 				return nil
 			},
 			contains: []string{"ok      keys     no leaks found\n"},
@@ -461,7 +456,7 @@ Ends with 1 if a check fails or a key is found.
 			name:  "a partial clone whose remote is gone",
 			check: "true",
 			commits: func(t *testing.T, repo *gittest.Repo) []string {
-				partial(t, repo)
+				makePartialClone(t, repo)
 				repo.Git("remote", "set-url", "origin", "/gone")
 				return nil
 			},
@@ -488,7 +483,7 @@ Ends with 1 if a check fails or a key is found.
 			gittest.Isolate(t)
 			repo := gittest.New(t, "weather")
 			user := "[repo]\ncheck = '''" + c.check + "'''\n"
-			if c.memory {
+			if c.isMemory {
 				user += "[memory]\nproject = \"" + repo.Top + "/projects/{repo}\"\n"
 			}
 			gittest.UserSettings(t, user)
@@ -520,7 +515,6 @@ Ends with 1 if a check fails or a key is found.
 				t.Fatal(err)
 			}
 			got := string(text)
-			// the head comes first, then the rows
 			if head := "weather  main\n\n"; c.arguments == nil {
 				if !strings.HasPrefix(got, head) {
 					t.Errorf("no %q first in\n%s", head, got)
@@ -542,9 +536,7 @@ Ends with 1 if a check fails or a key is found.
 	}
 }
 
-// notOnMerges gives the repo a commit with content and a merge with a change of its own, and a gitleaks that does nothing
-// for the merge.
-func notOnMerges(t *testing.T, repo *gittest.Repo, content string) {
+func gitleaksSkipsMerges(t *testing.T, repo *gittest.Repo, content string) {
 	t.Helper()
 	other := repo.CommitOn("main", "feat: other", map[string]string{"other.txt": "other\n"})
 	repo.Commit("feat: a file", map[string]string{"aws.txt": content})
@@ -557,11 +549,8 @@ func notOnMerges(t *testing.T, repo *gittest.Repo, content string) {
 	gittest.StandIn(t, "gitleaks", `case "$*" in *--no-merges*) exec `+program+` "$@" ;; esac`)
 }
 
-// partial gives the repo a merge that changes a file, a merge of three that takes over another, and on top two commits
-// that change the first again; what they merge is pushed. It takes away what the files held on the way, as in a clone
-// with --filter=blob:none that never had it checked out. No commit has a key, since its row would hide that another
-// wasn't read.
-func partial(t *testing.T, repo *gittest.Repo) {
+// No commit has a key, since its row would hide that another wasn't read.
+func makePartialClone(t *testing.T, repo *gittest.Repo) {
 	t.Helper()
 	const file, other = "README.md", "other.txt"
 	var objects []string
@@ -569,7 +558,7 @@ func partial(t *testing.T, repo *gittest.Repo) {
 	replaced(file)
 	repo.Commit("feat: other", map[string]string{other: "other\n"})
 	replaced(other)
-	repo.OnBranch("main")
+	repo.StartBranch("main")
 	repo.Commit("feat: five", map[string]string{file: "five\n"})
 	replaced(file)
 	repo.Git("switch", "--quiet", "main")
@@ -590,6 +579,7 @@ func partial(t *testing.T, repo *gittest.Repo) {
 	repo.Git("update-ref", "-d", "refs/remotes/origin/kept")
 	repo.Commit("feat: eight", map[string]string{file: "eight\n", "HEAD": "a file\n"})
 	repo.Git("config", "remote.origin.promisor", "true")
+	// as in a clone with --filter=blob:none that never had them checked out
 	for _, object := range objects {
 		if err := os.Remove(filepath.Join(repo.Top, ".git", "objects", object[:2], object[2:])); err != nil {
 			t.Fatal(err)

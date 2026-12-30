@@ -1,4 +1,4 @@
-// Package memory finds a project's memory, the repo it lies in, and the state of it that counts.
+// Package memory finds a project's memory and the state of it that counts.
 package memory
 
 import (
@@ -10,23 +10,21 @@ import (
 	"cortex/internal/git"
 )
 
-// Memory is the folder of a project's memory and the repo it lies in; Repo is nil for a plain folder.
 type Memory struct {
 	Folder string
-	Repo   *git.Repo
-	// Inside tells whether the folder lies in the work tree of the project's repo.
-	Inside bool
+	// nil for a plain folder
+	Repo      *git.Repo
+	InProject bool
 }
 
-// Find locates the memory at folder for the project's repo.
 func Find(folder string, project *git.Repo) (Memory, error) {
 	folder = resolve(folder)
 	top := resolve(project.Top)
 	memory := Memory{
-		Folder: folder,
-		Inside: git.Within(folder, top),
+		Folder:    folder,
+		InProject: git.Within(folder, top),
 	}
-	repo, err := git.Open(existing(folder))
+	repo, err := git.Open(nearestExisting(folder))
 	if errors.Is(err, git.ErrNotARepo) {
 		return memory, nil
 	}
@@ -37,34 +35,31 @@ func Find(folder string, project *git.Repo) (Memory, error) {
 	return memory, nil
 }
 
-// In tells whether the memory is saved in repo, not in another one.
-func (m Memory) In(repo *git.Repo) bool {
+func (m Memory) SavedIn(repo *git.Repo) bool {
 	return m.Repo != nil && m.Repo.Top == repo.Top
 }
 
-// saved is the revision whose state counts: origin's default branch as pushed; without any remote, the last commit.
-// It is empty if that branch isn't there: a commit that nobody pushed counts only where nothing can be pushed.
-func (m Memory) saved(branch string) string {
+func (m Memory) savedRevision(branch string) string {
 	if m.Repo == nil {
 		return ""
 	}
-	if pushed := git.Tracking(branch); m.Repo.Exists(pushed) {
+	if pushed := git.TrackingRef(branch); m.Repo.Exists(pushed) {
 		return pushed
 	}
+	// a commit that nobody pushed counts only where nothing can be pushed
 	if remotes, err := m.Repo.Git("remote"); err != nil || remotes != "" {
 		return ""
 	}
 	return "HEAD"
 }
 
-// File returns the content of a file in the memory as saved, and the revision it came from; nil if it isn't there.
-// The branch is the default branch of the remote of the memory's repo.
+// nil if the file isn't there; branch is the default branch of the memory's own remote
 func (m Memory) File(name, branch string) ([]byte, string, error) {
-	revision := m.saved(branch)
+	revision := m.savedRevision(branch)
 	if revision == "" {
 		return nil, "", nil
 	}
-	path, err := m.Path(name)
+	path, err := m.PathInRepo(name)
 	if err != nil {
 		return nil, "", err
 	}
@@ -75,15 +70,14 @@ func (m Memory) File(name, branch string) ([]byte, string, error) {
 	return content, revision, err
 }
 
-// Path is where the file of the memory lies in its repo, from the repo's top.
-func (m Memory) Path(name string) (string, error) {
+func (m Memory) PathInRepo(name string) (string, error) {
 	return filepath.Rel(resolve(m.Repo.Top), filepath.Join(m.Folder, name))
 }
 
-// resolve makes a path absolute with its symbolic links resolved, as git reports a repo's top folder.
+// absolute and with its links resolved, as git reports a repo's top folder
 func resolve(path string) string {
 	path, _ = filepath.Abs(path)
-	start := existing(path)
+	start := nearestExisting(path)
 	resolved, err := filepath.EvalSymlinks(start)
 	if err != nil {
 		return path
@@ -91,8 +85,7 @@ func resolve(path string) string {
 	return filepath.Join(resolved, strings.TrimPrefix(path, start))
 }
 
-// existing is the path itself or its nearest folder that exists.
-func existing(path string) string {
+func nearestExisting(path string) string {
 	for {
 		if _, err := os.Stat(path); err == nil || path == filepath.Dir(path) {
 			return path

@@ -17,14 +17,12 @@ import (
 	"cortex/internal/output"
 )
 
-// FileName is the name of the project's file in its memory.
 const FileName = "cortex.toml"
 
-// Error is a mistake in a file of settings, at a line, and its hint if it has one. On is the branch or the pull request
-// that a project's file is read from.
 type Error struct {
 	File string
 	Line int
+	// the branch or the pull request that a project's file is from; empty for the user's
 	On   string
 	Text string
 	Hint string
@@ -45,8 +43,7 @@ func (e *Error) WayOut() string {
 	return e.Hint
 }
 
-// ProjectMistake is the mistake that err names in the project's file, for a command that goes on with the user's
-// settings then, which ForRepo returned with it; any other err is returned as it is.
+// for a command that goes on with the user's settings, which ForRepo returns with the mistake
 func ProjectMistake(err error) (*Error, error) {
 	var mistake *Error
 	if errors.As(err, &mistake) && mistake.On != "" {
@@ -55,12 +52,10 @@ func ProjectMistake(err error) (*Error, error) {
 	return nil, err
 }
 
-// Warn shows the mistake to who goes on without the project's settings.
 func (e *Error) Warn(p *output.Printer) {
 	p.Warning(e.Error(), "the project's settings don't count")
 }
 
-// UserFile is where the user's settings are.
 func UserFile() string {
 	folder, err := os.UserConfigDir()
 	if err != nil {
@@ -69,8 +64,6 @@ func UserFile() string {
 	return filepath.Join(folder, "cortex", "config.toml")
 }
 
-// ForUser returns the settings of a repo without the project's file: built in, with the user's file over them, and ~ and
-// {repo} filled in.
 func ForUser(repo *git.Repo) (Settings, error) {
 	settings := Defaults()
 	file := UserFile()
@@ -82,18 +75,16 @@ func ForUser(repo *git.Repo) (Settings, error) {
 	if err := decodeInto(&settings, content, Error{File: file}, Settings{}); err != nil {
 		return settings, err
 	}
-	err = settings.fill(repo)
+	err = settings.resolveValues(repo)
 	return settings, err
 }
 
-// ForRepo returns the settings of a repo: ForUser, with the project's file as saved over them. It also returns the
-// project's memory. It asks no remote, so it goes by what the last fetch brought. With a mistake in the project's file,
-// the settings are those of ForUser.
+// with a mistake in the project's file, the settings are those of ForUser; it goes by what the last fetch brought
 func ForRepo(repo *git.Repo) (Settings, memory.Memory, error) {
 	return AsPushed(repo, repo.DefaultBranch())
 }
 
-// AsPushed is ForRepo once the repo's remote has named its default branch and sent it.
+// for a caller that has just fetched branch, the remote's default one
 func AsPushed(repo *git.Repo, branch string) (Settings, memory.Memory, error) {
 	settings, err := ForUser(repo)
 	if err != nil {
@@ -103,7 +94,7 @@ func AsPushed(repo *git.Repo, branch string) (Settings, memory.Memory, error) {
 	if err != nil {
 		return settings, found, err
 	}
-	if found.Repo != nil && !found.In(repo) {
+	if found.Repo != nil && !found.SavedIn(repo) {
 		branch = found.Repo.DefaultBranch()
 	}
 	content, revision, err := found.File(FileName, branch)
@@ -117,24 +108,22 @@ func AsPushed(repo *git.Repo, branch string) (Settings, memory.Memory, error) {
 	if file == "" {
 		file = filepath.Join(found.Folder, FileName)
 	}
-	if err := decodeInto(&settings, content, Error{File: file, On: git.ShortName(revision)}, project()); err != nil {
+	if err := decodeInto(&settings, content, Error{File: file, On: git.ShortName(revision)}, settableByProject()); err != nil {
 		return settings, found, err
 	}
-	err = settings.fill(repo)
+	err = settings.resolveValues(repo)
 	return settings, found, err
 }
 
-// ProjectFile is where ForRepo reads the project's file from, as a path in repo from its top; empty if the memory
-// lies in another repo, which a change to repo doesn't reach.
+// empty if the memory lies in another repo, which a change to repo doesn't reach
 func ProjectFile(found memory.Memory, repo *git.Repo) (string, error) {
-	if !found.In(repo) {
+	if !found.SavedIn(repo) {
 		return "", nil
 	}
-	return found.Path(FileName)
+	return found.PathInRepo(FileName)
 }
 
-// CheckProject makes sure that the project's file has no mistake at a revision of repo, which the error calls name; the
-// path file is that of ProjectFile, and empty is none.
+// file is that of ProjectFile, and name is what an error calls the revision
 func CheckProject(repo *git.Repo, file, revision, name string) error {
 	if file == "" {
 		return nil
@@ -143,18 +132,16 @@ func CheckProject(repo *git.Repo, file, revision, name string) error {
 	return err
 }
 
-// projectAt is what the project's file alone sets at a revision of repo; with a mistake in it, nothing.
 func projectAt(repo *git.Repo, file, revision, name string) (Settings, error) {
 	var settings Settings
 	content, found, err := repo.File(revision, file)
 	if err == nil && found {
-		err = decodeInto(&settings, content, Error{File: file, On: name}, project())
+		err = decodeInto(&settings, content, Error{File: file, On: name}, settableByProject())
 	}
 	return settings, err
 }
 
-// project is the part of Settings that a project's file may set.
-func project() any {
+func settableByProject() any {
 	return reflect.New(projectPart(reflect.TypeFor[Settings]())).Elem().Interface()
 }
 
@@ -175,8 +162,6 @@ func projectPart(of reflect.Type) reflect.Type {
 	return reflect.StructOf(fields)
 }
 
-// decodeInto reads content over settings. A name that isn't a setting is an error at the place, and so is one outside
-// allowed.
 func decodeInto(settings *Settings, content []byte, place Error, allowed any) error {
 	if err := strict(content, new(Settings), place, "is not a setting"); err != nil {
 		return err
@@ -213,29 +198,28 @@ func strict(content []byte, into any, mistake Error, unknown string) error {
 	return &mistake
 }
 
-// fill puts the repo's name for {repo} into every value, and turns each Path into an absolute one. What is filled
-// already stays as it is.
-func (s *Settings) fill(repo *git.Repo) error {
+// it runs twice, so what is resolved already has to stay as it is
+func (s *Settings) resolveValues(repo *git.Repo) error {
 	name, err := repo.Name()
 	if err != nil {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	fillValue(reflect.ValueOf(s).Elem(), name, home, repo.Top)
+	resolveValue(reflect.ValueOf(s).Elem(), name, home, repo.Top)
 	return nil
 }
 
-func fillValue(value reflect.Value, repo, home, top string) {
+func resolveValue(value reflect.Value, repo, home, top string) {
 	switch value.Kind() {
 	case reflect.Struct:
 		for i := range value.NumField() {
 			if value.Type().Field(i).IsExported() {
-				fillValue(value.Field(i), repo, home, top)
+				resolveValue(value.Field(i), repo, home, top)
 			}
 		}
 	case reflect.Slice:
 		for i := range value.Len() {
-			fillValue(value.Index(i), repo, home, top)
+			resolveValue(value.Index(i), repo, home, top)
 		}
 	case reflect.String:
 		text := strings.ReplaceAll(value.String(), "{repo}", repo)

@@ -1,4 +1,4 @@
-// What the tests of the hooks share: the test binary as the hook, and git run with the hooks set.
+// What the tests of the hooks share.
 package hooks_test
 
 import (
@@ -21,14 +21,12 @@ func TestMain(m *testing.M) {
 	})
 }
 
-// The project's file with a mistake, and the warning of a commit where the default branch has it.
 var (
-	mistaken = map[string]string{".claude/cortex.toml": "[repo]\nformats = \"true\"\n[commit]\nplain = false\n"}
-	warned   = "warning: .claude/cortex.toml:2 on origin/main: repo.formats is not a setting\n  the project's settings don't count\n"
+	mistakenFile   = map[string]string{".claude/cortex.toml": "[repo]\nformats = \"true\"\n[commit]\nplain = false\n"}
+	mistakeWarning = "warning: .claude/cortex.toml:2 on origin/main: repo.formats is not a setting\n  the project's settings don't count\n"
 )
 
-// hooked runs git in folder with cortex's three hooks set through -c, and returns its output and whether it succeeded.
-func hooked(t *testing.T, folder string, arguments ...string) (string, bool) {
+func gitWithHooks(t *testing.T, folder string, arguments ...string) (string, bool) {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -46,7 +44,6 @@ func hooked(t *testing.T, folder string, arguments ...string) (string, bool) {
 	return string(text), err == nil
 }
 
-// setup isolates the test, writes the user's settings, and makes a repo with a first commit.
 func setup(t *testing.T, settings string) *gittest.Repo {
 	t.Helper()
 	gittest.Isolate(t)

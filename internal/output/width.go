@@ -1,5 +1,4 @@
-// The width of a line: the terminal's, measured without the escapes that color text or make a link, and text wrapped
-// to it. https://man7.org/linux/man-pages/man2/TIOCGWINSZ.2const.html
+// The width of text without its escapes, and text wrapped to a width.
 package output
 
 import (
@@ -10,7 +9,7 @@ import (
 	"unsafe"
 )
 
-// terminalWidth is the number of columns of the terminal file is, or 0 if it is none.
+// https://man7.org/linux/man-pages/man2/TIOCGWINSZ.2const.html
 func terminalWidth(file *os.File) int {
 	var size struct{ rows, columns, x, y uint16 }
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&size)))
@@ -20,12 +19,11 @@ func terminalWidth(file *os.File) int {
 	return int(size.columns)
 }
 
-// measure is how many columns text takes: its characters without the escapes of a color or a link.
 func measure(text string) int {
 	return utf8.RuneCountInString(stripped(text))
 }
 
-// stripped is text without the escapes of colors, ESC [ ... m, and of links, ESC ] 8 ; ; address ESC \.
+// ESC [ ... m is a color, ESC ] 8 ; ; address ESC \ the start or the end of a link
 func stripped(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); i++ {
@@ -46,7 +44,6 @@ func stripped(text string) string {
 	return out.String()
 }
 
-// cut is text cut to the width, with ... at its end if it was longer.
 func cut(text string, width int) string {
 	if measure(text) <= width {
 		return text
@@ -62,14 +59,12 @@ func cut(text string, width int) string {
 	return strings.TrimRight(string(runes), " ") + more
 }
 
-// wrap splits text into lines of at most width columns: between words, a word wider than a line split where it has
-// to be, or for text whose every space counts, such as a program's output, after width characters. Text that holds
-// a link is split only between words, so the link stays whole.
-func wrap(text string, width int, words bool) []string {
+// if not by words, every space counts, as in a program's output
+func wrap(text string, width int, byWords bool) []string {
 	if measure(text) <= width {
 		return []string{text}
 	}
-	if !words {
+	if !byWords {
 		return split(text, width)
 	}
 	// a word that is too wide becomes several, so that the last piece shares its line with the next words
@@ -80,7 +75,6 @@ func wrap(text string, width int, words bool) []string {
 	return fill(pieces, width)
 }
 
-// fill puts words into lines of at most width columns, a wider one into a line of its own.
 func fill(words []string, width int) []string {
 	parts := words[:1:1]
 	for _, word := range words[1:] {
@@ -97,8 +91,8 @@ func fill(words []string, width int) []string {
 	return parts
 }
 
-// split cuts text after every width characters; text with an escape stays whole.
 func split(text string, width int) []string {
+	// a link has to stay whole
 	if strings.Contains(text, "\x1b") {
 		return []string{text}
 	}

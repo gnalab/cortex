@@ -1,4 +1,4 @@
-// The Forgejo for one repo and its forks, whose git side are local bare repos: pull requests, and git over HTTPS and SSH.
+// The Forgejo of one repo and its forks, whose git side are local bare repos.
 package forgetest
 
 import (
@@ -19,34 +19,26 @@ import (
 	"cortex/internal/forge"
 )
 
-// Token starts the token of every account, which its name ends; anything else is refused.
-const Token = "a-token-for-the-stand-in-of-"
+const TokenPrefix = "a-token-for-the-stand-in-of-"
 
-// Forgejo answers like the Forgejo for one repo.
 type Forgejo struct {
-	t      *testing.T
-	remote string
-	// name is the repo's, as owner/repo.
-	name string
-	// repos are the bare repos of the git side by their names, the repo itself and its forks.
-	repos map[string]string
-	// URL is the address to put into forge.url, TokenFile that of a file with the token.
+	t              *testing.T
+	remote         string
+	fullName       string
+	remotes        map[string]string
 	URL, TokenFile string
-	// OpenFails has the forge refuse to open a pull request.
-	OpenFails bool
-	mutex     sync.Mutex
-	pulls     []*forge.Pull
-	// writes counts the requests that would change something.
-	writes int
+	OpenFails      bool
+	mutex          sync.Mutex
+	pulls          []*forge.Pull
+	writes         int
 }
 
-// NewForgejo stands in for the Forgejo of owner/repo until the test ends; remote is the bare repo its git side is.
 func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 	t.Helper()
 	name := owner + "/" + repo
-	f := &Forgejo{t: t, remote: remote, name: name, repos: map[string]string{name: remote}}
-	f.TokenFile = f.token(owner)
-	base := "/api/v1/repos/" + f.name
+	f := &Forgejo{t: t, remote: remote, fullName: name, remotes: map[string]string{name: remote}}
+	f.TokenFile = f.writeToken(owner)
+	base := "/api/v1/repos/" + f.fullName
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+base+"/forks", f.forks)
 	mux.HandleFunc("GET "+base+"/pulls", f.list)
@@ -55,7 +47,7 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mutex.Lock()
 		defer f.mutex.Unlock()
-		if f.git(w, r) {
+		if f.serveGit(w, r) {
 			return
 		}
 		if account(r) == "" {
@@ -72,62 +64,55 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 	return f
 }
 
-// token writes the token of an account into a file, and returns its path.
-func (f *Forgejo) token(account string) string {
+func (f *Forgejo) writeToken(account string) string {
 	f.t.Helper()
 	file := filepath.Join(f.t.TempDir(), "token")
-	if err := os.WriteFile(file, []byte(Token+account+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(TokenPrefix+account+"\n"), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 	return file
 }
 
-// account is whose token a request to the API carries.
 func account(r *http.Request) string {
-	account, known := strings.CutPrefix(r.Header.Get("Authorization"), "token "+Token)
+	account, known := strings.CutPrefix(r.Header.Get("Authorization"), "token "+TokenPrefix)
 	if !known {
 		return ""
 	}
 	return account
 }
 
-// Fork makes the fork of an account, a contributor that may only read the repo, and returns its bare repo and the file
-// with the account's token.
 func (f *Forgejo) Fork(account string) (remote, tokenFile string) {
 	f.t.Helper()
 	fork := filepath.Join(f.t.TempDir(), "fork.git")
 	if output, err := exec.Command("git", "clone", "--quiet", "--bare", f.remote, fork).CombinedOutput(); err != nil {
 		f.t.Fatalf("%v %s", err, output)
 	}
-	f.repos[account+"/"+path.Base(f.name)] = fork
-	return fork, f.token(account)
+	f.remotes[account+"/"+path.Base(f.fullName)] = fork
+	return fork, f.writeToken(account)
 }
 
-// SSH is the repo's address as SSH takes it. Git reaches it from here with the owner's rights, and nothing else.
 func (f *Forgejo) SSH() string {
 	f.t.Helper()
 	script := filepath.Join(f.t.TempDir(), "ssh")
 	// the last argument is the program on the other side and the quoted path it gets
 	content := fmt.Sprintf("#!/bin/sh\nfor line; do :; done\neval \"set -- $line\"\n"+
-		"test \"$2\" = %q || exit 1\nexec git \"${1#git-}\" %q\n", f.name+".git", f.remote)
+		"test \"$2\" = %q || exit 1\nexec git \"${1#git-}\" %q\n", f.fullName+".git", f.remote)
 	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Setenv("GIT_SSH_COMMAND", script)
 	f.t.Setenv("GIT_SSH_VARIANT", "simple")
-	return "git@127.0.0.1:" + f.name + ".git"
+	return "git@127.0.0.1:" + f.fullName + ".git"
 }
 
-// git serves the git side over HTTP, if the request is for it: with a token, to read, and to write into the account's
-// own repo.
-func (f *Forgejo) git(w http.ResponseWriter, r *http.Request) bool {
-	for name, repo := range f.repos {
+func (f *Forgejo) serveGit(w http.ResponseWriter, r *http.Request) bool {
+	for name, repo := range f.remotes {
 		root := "/" + name + ".git"
 		if !strings.HasPrefix(r.URL.Path, root+"/") {
 			continue
 		}
 		_, password, _ := r.BasicAuth()
-		account, known := strings.CutPrefix(password, Token)
+		account, known := strings.CutPrefix(password, TokenPrefix)
 		switch {
 		case !known:
 			w.Header().Set("WWW-Authenticate", `Basic realm="the stand-in"`)
@@ -148,11 +133,10 @@ func (f *Forgejo) git(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// forks lists the forks with what the token's account may do there.
 func (f *Forgejo) forks(w http.ResponseWriter, r *http.Request) {
 	forks := []forge.Repo{}
-	for name := range f.repos {
-		if name != f.name {
+	for name := range f.remotes {
+		if name != f.fullName {
 			fork := forge.Repo{FullName: name}
 			fork.Permissions.Admin = path.Dir(name) == account(r)
 			forks = append(forks, fork)
@@ -161,7 +145,6 @@ func (f *Forgejo) forks(w http.ResponseWriter, r *http.Request) {
 	encodePage(w, r, forks)
 }
 
-// Pull is a pull request as it is now.
 func (f *Forgejo) Pull(number int) forge.Pull {
 	f.t.Helper()
 	f.mutex.Lock()
@@ -172,7 +155,6 @@ func (f *Forgejo) Pull(number int) forge.Pull {
 	return *f.pulls[number-1]
 }
 
-// Propose opens a pull request of head into base, as someone does in the browser.
 func (f *Forgejo) Propose(head, base, title string) {
 	f.t.Helper()
 	f.mutex.Lock()
@@ -182,17 +164,16 @@ func (f *Forgejo) Propose(head, base, title string) {
 	}
 }
 
-// Click merges a pull request as the owner does in the browser, which deletes its branch.
-func (f *Forgejo) Click(number int) {
+func (f *Forgejo) MergeInBrowser(number int) {
 	f.t.Helper()
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	pull := f.pulls[number-1]
-	f.refresh()
+	f.followBranches()
 	for _, step := range [][]string{
 		{"-C", f.remote, "merge-base", "--is-ancestor", pull.Base.Ref, pull.Head.SHA},
 		{"-C", f.remote, "update-ref", "refs/heads/" + pull.Base.Ref, pull.Head.SHA},
-		{"-C", f.repos[pull.Head.Repo.FullName], "update-ref", "-d", "refs/heads/" + pull.Head.Ref},
+		{"-C", f.remotes[pull.Head.Repo.FullName], "update-ref", "-d", "refs/heads/" + pull.Head.Ref},
 	} {
 		if output, err := exec.Command("git", step...).CombinedOutput(); err != nil {
 			f.t.Fatalf("git %v: %v %s", step, err, output)
@@ -201,8 +182,7 @@ func (f *Forgejo) Click(number int) {
 	pull.State = "closed"
 }
 
-// refresh has the open pull requests follow their branches, as after a push.
-func (f *Forgejo) refresh() {
+func (f *Forgejo) followBranches() {
 	for _, pull := range f.pulls {
 		if pull.State != "open" {
 			continue
@@ -213,14 +193,12 @@ func (f *Forgejo) refresh() {
 	}
 }
 
-// commit is the commit of a branch in one of the repos.
 func (f *Forgejo) commit(repo, branch string) (string, bool) {
-	commit, err := exec.Command("git", "-C", f.repos[repo], "rev-parse", "--verify", "--quiet",
+	commit, err := exec.Command("git", "-C", f.remotes[repo], "rev-parse", "--verify", "--quiet",
 		"refs/heads/"+branch).Output()
 	return strings.TrimSpace(string(commit)), err == nil
 }
 
-// WriteCount is how many requests would have changed something.
 func (f *Forgejo) WriteCount() int {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
@@ -228,7 +206,7 @@ func (f *Forgejo) WriteCount() int {
 }
 
 func (f *Forgejo) list(w http.ResponseWriter, r *http.Request) {
-	f.refresh()
+	f.followBranches()
 	var open []forge.Pull
 	for _, pull := range f.pulls {
 		if pull.State == "open" {
@@ -238,7 +216,6 @@ func (f *Forgejo) list(w http.ResponseWriter, r *http.Request) {
 	encodePage(w, r, open)
 }
 
-// encodePage answers with the page of a list that the request asks for, as the Forgejo gives it.
 func encodePage[T any](w http.ResponseWriter, r *http.Request, entries []T) {
 	number, _ := strconv.Atoi(r.FormValue("page"))
 	limit, _ := strconv.Atoi(r.FormValue("limit"))
@@ -262,11 +239,10 @@ func (f *Forgejo) open(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(pull)
 }
 
-// add opens a pull request, if its branch exists: of the repo itself, or of an account's fork as account:branch.
 func (f *Forgejo) add(head, base, title, text string) (*forge.Pull, bool) {
-	repo, branch := f.name, head
+	repo, branch := f.fullName, head
 	if account, name, forked := strings.Cut(head, ":"); forked {
-		repo, branch = account+"/"+path.Base(f.name), name
+		repo, branch = account+"/"+path.Base(f.fullName), name
 	}
 	commit, found := f.commit(repo, branch)
 	if !found {

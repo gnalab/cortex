@@ -1,5 +1,4 @@
-// pre-commit: formats a copy of what is staged and takes back the files staged whole; refuses special characters in
-// markdown with commit.plain, and instruction files where the memory lies elsewhere.
+// pre-commit: formats what is staged, and refuses special characters in markdown and misplaced instruction files.
 package hooks
 
 import (
@@ -20,10 +19,9 @@ import (
 	"cortex/internal/settings"
 )
 
-// formatStep names the step of the formatter.
 const formatStep = "format"
 
-// What nix fmt says in a flake without a formatter.
+// what nix fmt says in a flake without a formatter
 const noFormatter = "does not provide attribute 'formatter."
 
 func preCommit(p *output.Printer) int {
@@ -48,7 +46,7 @@ func preCommit(p *output.Printer) int {
 		p.Error(err)
 		return 1
 	}
-	if !memory.Inside {
+	if !memory.InProject {
 		for _, path := range changed {
 			if claude.IsInstructionFile(path) {
 				p.Error(output.CommandProblem(path+" belongs in the memory, "+memory.Folder,
@@ -67,12 +65,11 @@ func preCommit(p *output.Printer) int {
 		}
 	}
 	if p.Code() == 0 && found.Commit.Plain {
-		plainMarkdown(p, repo)
+		refuseSpecialInMarkdown(p, repo)
 	}
 	return p.Code()
 }
 
-// format runs the formatter in a copy of the commit's index and takes back what it changed in the paths the commit changes.
 func format(p *output.Printer, repo *git.Repo, formatter string, changed []string) error {
 	if len(changed) == 0 {
 		return nil
@@ -88,8 +85,7 @@ func format(p *output.Printer, repo *git.Repo, formatter string, changed []strin
 	return takeBack(p, repo, staged, formatted)
 }
 
-// formatIndexCopy runs the formatter in a copy of the index that repo uses, and returns the copy and the paths of
-// changed that the formatter changed there. Nothing in the copy reaches the repo; the caller removes the copy.
+// the caller removes the folder that it returns
 func formatIndexCopy(p *output.Printer, repo *git.Repo, formatter string, changed []string) (string, []string, error) {
 	staged, err := os.MkdirTemp("", "cortex-format-")
 	if err != nil {
@@ -108,7 +104,7 @@ func formatCopy(p *output.Printer, repo *git.Repo, staged, formatter string, cha
 		return nil, err
 	}
 	// a formatter could write through a link to a file outside the copy
-	if err := removeLinksOut(staged); err != nil {
+	if err := removeLinksLeaving(staged); err != nil {
 		return nil, err
 	}
 	if settings.WithoutFlake(formatter, staged) {
@@ -145,11 +141,10 @@ func formatCopy(p *output.Printer, repo *git.Repo, staged, formatter string, cha
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(git.Split(list), func(path string) bool { return !slices.Contains(changed, path) }), nil
+	return slices.DeleteFunc(git.SplitAtNUL(list), func(path string) bool { return !slices.Contains(changed, path) }), nil
 }
 
-// removeLinksOut removes each link that doesn't end in the folder, followed through every further link.
-func removeLinksOut(folder string) error {
+func removeLinksLeaving(folder string) error {
 	top, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return err
@@ -165,14 +160,12 @@ func removeLinksOut(folder string) error {
 	})
 }
 
-// takeBack writes the formatted regular files into the work tree and the commit's index. A file with changes left out
-// of the commit stays as it is. In a commit of named files, git takes them from the work tree, so the commit stops there.
 func takeBack(p *output.Printer, repo *git.Repo, staged string, formatted []string) error {
 	partial, err := repo.Paths("diff", "--name-only", "-z", "--no-renames")
 	if err != nil {
 		return err
 	}
-	named, err := namedFiles(repo)
+	named, err := commitsNamedFiles(repo)
 	if err != nil {
 		return err
 	}
@@ -198,6 +191,7 @@ func takeBack(p *output.Printer, repo *git.Repo, staged string, formatted []stri
 	if len(whole) == 0 {
 		return nil
 	}
+	// git takes named files from the work tree, not from the index, so the commit can't go on
 	if named {
 		return errors.New("formatted " + strings.Join(whole, ", ") + ", commit again")
 	}
@@ -205,9 +199,7 @@ func takeBack(p *output.Printer, repo *git.Repo, staged string, formatted []stri
 	return err
 }
 
-// namedFiles tells whether the commit is one of files named on the command line, whose index is neither the repo's own
-// nor its lock, which -a and -i use.
-func namedFiles(repo *git.Repo) (bool, error) {
+func commitsNamedFiles(repo *git.Repo) (bool, error) {
 	index := os.Getenv(git.IndexVariable)
 	if index == "" {
 		return false, nil
@@ -223,13 +215,13 @@ func namedFiles(repo *git.Repo) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	own = resolved(own)
-	index = resolved(index)
+	own = resolveFolder(own)
+	index = resolveFolder(index)
+	// -a and -i use the repo's own index or its lock, a commit of named files another one
 	return index != own && index != own+".lock", nil
 }
 
-// resolved resolves the symbolic links in the folders of a path.
-func resolved(path string) string {
+func resolveFolder(path string) string {
 	folder, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return path
@@ -239,8 +231,7 @@ func resolved(path string) string {
 
 var hunk = regexp.MustCompile(`^@@ -\S+ \+(\d+)`)
 
-// plainMarkdown refuses special characters in the lines of markdown the commit adds.
-func plainMarkdown(p *output.Printer, repo *git.Repo) {
+func refuseSpecialInMarkdown(p *output.Printer, repo *git.Repo) {
 	diff, err := repo.Git("diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", "--", "*.md")
 	if err != nil {
 		p.Error(err)
@@ -258,7 +249,7 @@ func plainMarkdown(p *output.Printer, repo *git.Repo) {
 			line, _ = strconv.Atoi(hunk.FindStringSubmatch(text)[1])
 			header = false
 		case !header && strings.HasPrefix(text, "+"):
-			if problem := special(text[1:]); problem != "" {
+			if problem := specialCharacter(text[1:]); problem != "" {
 				p.Error(fmt.Errorf("%s:%d: %s", file, line, problem))
 			}
 			line++

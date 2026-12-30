@@ -1,5 +1,4 @@
-// Test of the output's form, without color and with it: the owner's example of a review, a failed check, a stranger's
-// change, a question without an answer, errors and a warning, and lines wrapped at the terminal's width.
+// Test of the output's form, without color and with it.
 package output
 
 import (
@@ -18,9 +17,7 @@ type exists struct{ name string }
 func (e exists) Error() string  { return e.name + " is a repository already" }
 func (e exists) WayOut() string { return "open it with: cortex open " + e.name }
 
-// stranger is git's patch for a deleted, a new binary, a renamed and a new file with an escape, a character that
-// turns the text's direction, the end of a link that nothing opened and characters that show nothing, and a file that
-// became executable.
+// \x1b]8;;\x1b\\ is the end of a link that nothing opened
 const stranger = `diff --git a/gone.txt b/gone.txt
 deleted file mode 100644
 index b023018..0000000
@@ -59,7 +56,6 @@ old mode 100644
 new mode 100755
 `
 
-// moved is an error whose hint is a command wider than 40 columns.
 const moved = "error: main moved on\n" +
 	"hint:  git -C '/home/name/my projects' \\\n       merge origin/main && git -C ~/b \\\n       status\n"
 
@@ -67,13 +63,10 @@ func TestOutput(t *testing.T) {
 	cases := []struct {
 		name   string
 		answer string
-		// piped is an In that isn't a terminal.
-		piped bool
-		// width is the terminal's, 0 for none.
-		width int
-		print func(p *Printer, wait func(time.Duration))
-		// plain is the output without color, as a log has it, and err what goes to Err then; color and colorErr in a
-		// terminal, colorErr the same as err if it is empty.
+		piped  bool
+		width  int
+		print  func(p *Printer, wait func(time.Duration))
+		// colorErr is the same as err if it is empty
 		plain, color, err, colorErr string
 		code                        int
 	}{
@@ -197,7 +190,7 @@ ok      push     pull request #1, https://forge.example.org/owner/weather/pulls/
 					return "binary, 16 bytes, new, not executable", "git show 1a2b3c4:" + path + " | cat -v"
 				})
 				for _, file := range changed {
-					p.Warning(fmt.Sprintf("%s, executable %v, hidden on %v", file.Path, file.Executable, file.Hidden))
+					p.Warning(fmt.Sprintf("%s, executable %v, hidden on %v", file.Path, file.BecomesExecutable, file.HiddenLines))
 				}
 			},
 			plain: `gone.txt  +0 -1, deleted, mode 100644

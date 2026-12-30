@@ -1,4 +1,4 @@
-// reference-transaction: the default branch and tags of the project a session works in stay as the owner left them.
+// reference-transaction: a session can't change the default branch and the tags of its project.
 package hooks
 
 import (
@@ -13,7 +13,7 @@ import (
 	"cortex/internal/output"
 )
 
-// ProjectVariable names the folder of the project's repo where the guard acts; outside a session it is unset.
+// the folder of the project's repo; unset outside a session
 const ProjectVariable = "CORTEX_PROJECT"
 
 func guard(p *output.Printer, state string, input io.Reader) int {
@@ -32,11 +32,11 @@ func guard(p *output.Printer, state string, input io.Reader) int {
 		p.Error(readErr)
 		return 1
 	}
-	if !slices.ContainsFunc(updates, update.matters) {
+	if !slices.ContainsFunc(updates, update.mayTouchGuarded) {
 		return 0
 	}
 	branch, named := git.DefaultBranchHere()
-	// what stays as it is, and what may only follow the remote, since it says which branch that is and what counts there
+	// followed may only follow the remote, since it says which branch is the default one and what counts there
 	var guarded, followed []string
 	for _, update := range updates {
 		switch name, tag := strings.CutPrefix(update.ref, "refs/tags/"); {
@@ -44,12 +44,12 @@ func guard(p *output.Printer, state string, input io.Reader) int {
 			guarded = append(guarded, "the tag "+name)
 		case update.ref == "refs/heads/"+branch:
 			guarded = append(guarded, branch)
-		case update.ref == git.RemoteHead && update.to != "ref:"+git.Tracking(branch),
-			update.ref == git.Tracking(branch) && strings.HasPrefix(update.to, "ref:"):
+		case update.ref == git.RemoteHead && update.to != "ref:"+git.TrackingRef(branch),
+			update.ref == git.TrackingRef(branch) && strings.HasPrefix(update.to, "ref:"):
 			followed = append(followed, git.ShortName(update.ref))
 		}
 	}
-	if len(guarded)+len(followed) == 0 || !isProject(project) {
+	if len(guarded)+len(followed) == 0 || !runsInProject(project) {
 		return 0
 	}
 	switch {
@@ -66,17 +66,15 @@ func guard(p *output.Printer, state string, input io.Reader) int {
 	return 1
 }
 
-// update is a line of what git gives the hook: a ref, and the commit it will have, or ref: and the ref it will point to.
+// to is a commit, or ref: and the ref it will point to
 type update struct{ ref, to string }
 
-// matters tells whether the update can touch what is guarded.
-func (u update) matters() bool {
+func (u update) mayTouchGuarded() bool {
 	return strings.HasPrefix(u.ref, "refs/heads/") || strings.HasPrefix(u.ref, "refs/tags/") ||
-		strings.HasPrefix(u.ref, git.Tracking(""))
+		strings.HasPrefix(u.ref, git.TrackingRef(""))
 }
 
-// isProject tells whether git runs in the project's repo or one of its linked worktrees; a bare repo is neither.
-func isProject(project string) bool {
+func runsInProject(project string) bool {
 	here, err := git.CommonDirHere()
 	if err != nil {
 		return false

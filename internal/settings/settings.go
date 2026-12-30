@@ -11,7 +11,7 @@ import (
 	"cortex/internal/output"
 )
 
-// Path is a setting that names a file or folder: ~ is the home folder, and a relative path starts at the repo's top.
+// ~ is the home folder, and a relative path starts at the repo's top
 type Path string
 
 // The tag project marks what a project's own file may set; anything else would reach a token, the memory or the forge.
@@ -26,15 +26,13 @@ type Settings struct {
 	Review    Review    `toml:"review"`
 }
 
-// Session.TokenFile is the key a session has on the forge, and Fork tells whether it pushes into the fork of the key's
-// account instead of the repo.
 type Session struct {
 	Host      string `toml:"host"`
 	TokenFile Path   `toml:"token_file"`
-	Fork      bool   `toml:"fork"`
+	// pushes into the fork of the token's account instead of the repo
+	Fork bool `toml:"fork"`
 }
 
-// The settings that name a file with a token, as an error names them.
 const (
 	ForgeToken   = "forge.token_file"
 	SessionToken = "session.token_file"
@@ -67,29 +65,25 @@ type Forge struct {
 	TokenFile Path   `toml:"token_file"`
 }
 
-// PR.Others is the address of the repo where others open pull requests, on GitHub.
 type PR struct {
+	// the repo on GitHub where others open pull requests
 	Others string `toml:"others"`
 }
 
-// Review.Command runs the bug search where it is isolated, with the command line to run as its last argument; it isn't
-// a project's, since it runs with the owner's rights.
 type Review struct {
-	Depth   Depth  `toml:"depth" project:"yes"`
+	Depth Depth `toml:"depth" project:"yes"`
+	// gets the command line to run as its last argument; no project sets it, since it runs with the owner's rights
 	Command string `toml:"command"`
 }
 
-// Depth is how thorough Claude's code review is; its cloud variant is paid and never started. It is a struct, since
-// the TOML decoder hands a string-typed value to no method and so would accept any.
+// a struct, since the TOML decoder hands a value of a string type to no method and so would accept any
 type Depth struct{ name string }
 
-// Depths are the depths of Claude Code's /code-review that run on the machine.
+// the cloud variant, ultra, is paid and never started
 var Depths = []string{"low", "medium", "high", "xhigh", "max"}
 
-// depthSetting is the setting a depth comes from in a file.
 const depthSetting = "review.depth"
 
-// UnmarshalText refuses a depth that isn't one of Depths.
 func (d *Depth) UnmarshalText(text []byte) error {
 	depth, ok := ParseDepth(string(text))
 	*d = depth
@@ -99,24 +93,20 @@ func (d *Depth) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// ParseDepth is a depth, and whether it is one of Depths.
 func ParseDepth(text string) (Depth, bool) {
 	return Depth{text}, slices.Contains(Depths, text)
 }
 
-// DepthProblem is a depth that isn't one of Depths, named by the setting or the option it came from.
 func DepthProblem(value, from string) error {
 	return output.Problem(fmt.Sprintf("invalid value '%s' for %s", value, from), depthHint)
 }
 
-// depthHint names the depths there are.
 var depthHint = output.List(Depths, "or")
 
 func (d Depth) String() string {
 	return d.name
 }
 
-// Defaults are the built-in settings, which work without any file.
 func Defaults() Settings {
 	return Settings{
 		Memory: Memory{Shared: claude.SharedMemory, Project: claude.ProjectMemory},
@@ -128,14 +118,12 @@ func Defaults() Settings {
 const (
 	DefaultCheck  = "nix flake check --keep-going"
 	DefaultFormat = "nix fmt"
-	// FlakeFile is what the default commands need in the folder they run in.
-	FlakeFile = "flake.nix"
-	// FlakeLockFile pins what the flake's checks get.
+	FlakeFile     = "flake.nix"
 	FlakeLockFile = "flake.lock"
 )
 
-// WithoutFlake tells whether command is a default, which needs a flake, and folder has none.
 func WithoutFlake(command, folder string) bool {
+	// only the default commands need a flake
 	if command != DefaultCheck && command != DefaultFormat {
 		return false
 	}

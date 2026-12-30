@@ -1,4 +1,4 @@
-# The program, with its tests in the check phase and each git hook as a program of its own.
+# The program, and each git hook as a program of its own.
 {
   lib,
   buildGoModule,

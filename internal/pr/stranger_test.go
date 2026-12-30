@@ -1,5 +1,4 @@
-// Test of cortex pr with a number: a pull request of someone else on the stand-in for GitHub, shown before anything of
-// it runs, then as a merge in a pull request on the stand-in for the Forgejo.
+// Test of cortex pr with a number, for a pull request of someone else on GitHub.
 package pr_test
 
 import (
@@ -18,39 +17,35 @@ import (
 	"cortex/internal/settings"
 )
 
-// others adds the stand-in for GitHub to the scene, with the pull request #5 of a contributor if there are files.
 func (s *scene) others(files map[string]string) {
 	s.t.Helper()
 	s.github = forgetest.NewGitHub(s.t, "owner", "weather")
-	s.repo.Git("push", "--quiet", s.github.Repo, "main")
-	s.set("pr", fmt.Sprintf("others = %q", s.github.Address))
+	s.repo.Git("push", "--quiet", s.github.BareRepo, "main")
+	s.setTable("pr", fmt.Sprintf("others = %q", s.github.Address))
 	if files != nil {
 		s.pull("feat: four lines", files)
 	}
 }
 
-// pull opens #5 on GitHub, or gives it another commit, on top of the local main.
 func (s *scene) pull(message string, files map[string]string) {
 	s.t.Helper()
 	head := s.repo.CommitOn("main", message, files, gittest.Contributor)
-	s.github.Pull(5, "Four lines", "contributor", "four-lines", head, s.repo.Top)
+	s.github.SetPull(5, "Four lines", "contributor", "four-lines", head, s.repo.Top)
 }
 
-// goesOn has the contributor add a commit to #5.
-func (s *scene) goesOn(message string, files map[string]string) {
+func (s *scene) addCommit(message string, files map[string]string) {
 	s.t.Helper()
-	head := gittest.Run(s.t, s.github.Repo, "git", "rev-parse", "refs/pull/5/head")
-	s.github.Pull(5, "Four lines", "contributor", "four-lines", s.repo.CommitOn(head, message, files, gittest.Contributor), s.repo.Top)
+	head := gittest.Run(s.t, s.github.BareRepo, "git", "rev-parse", "refs/pull/5/head")
+	s.github.SetPull(5, "Four lines", "contributor", "four-lines", s.repo.CommitOn(head, message, files, gittest.Contributor), s.repo.Top)
 }
 
-// typed runs the command of the hint in text as it is printed.
-func (s *scene) typed(text string) {
+func (s *scene) typeHint(text string) {
 	s.t.Helper()
 	_, hint, _ := strings.Cut(text, "\nhint:  ")
 	gittest.Run(s.t, s.repo.Top, "sh", "-e", "-c", hint)
 }
 
-// editor has git's editor write the texts, one each time it opens, and returns the file that keeps what it was given.
+// one text each time the editor opens; it returns the file that keeps what the editor was given
 func (s *scene) editor(texts ...string) string {
 	s.t.Helper()
 	folder := s.t.TempDir()
@@ -67,18 +62,15 @@ func (s *scene) editor(texts ...string) string {
 	return given
 }
 
-// brought says that pr-5 on the forge merges the pull request's last commit, as it is, into main.
 func (s *scene) brought() {
 	s.t.Helper()
 	parents := gittest.Run(s.t, s.remote, "git", "log", "-1", "--no-show-signature", "--format=%P", "pr-5")
-	want := gittest.Run(s.t, s.remote, "git", "rev-parse", "main") + " " + gittest.Run(s.t, s.github.Repo, "git", "rev-parse", "refs/pull/5/head")
+	want := gittest.Run(s.t, s.remote, "git", "rev-parse", "main") + " " + gittest.Run(s.t, s.github.BareRepo, "git", "rev-parse", "refs/pull/5/head")
 	if parents != want {
 		s.t.Errorf("pr-5 has the parents %s, want %s", parents, want)
 	}
 }
 
-// takes runs cortex pr 5, which has to end with 0, print the parts and bring the pull request to the forge. Here it
-// changes no branch, and neither what is checked out.
 func (s *scene) takes(answer string, parts ...string) {
 	s.t.Helper()
 	before := s.repo.State("")
@@ -106,10 +98,10 @@ func TestPrNumber(t *testing.T) {
 			run: func(s *scene) {
 				// the checks run on the files the change shows, without a filter of the owner's that the pull request names
 				s.repo.Git("config", "--global", "filter.hide.smudge", "sed s/four/hidden/")
-				s.set("repo", `check = 'grep -qx four forecast.txt && touch "$RAN"'`)
-				s.set("commit", "form = true")
+				s.setTable("repo", `check = 'grep -qx four forecast.txt && touch "$RAN"'`)
+				s.setTable("commit", "form = true")
 				s.others(map[string]string{"forecast.txt": four["forecast.txt"], ".gitattributes": "forecast.txt filter=hide\n"})
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				s.signing()
 				opened := s.editor("Four lines (GH-5)\n", "feat: four lines (GH-5)\n\n"+words+"\n"+help)
 				s.takes("y\ny\n",
@@ -131,9 +123,9 @@ func TestPrNumber(t *testing.T) {
 				s.t.Setenv("GIT_EDITOR", "true")
 				s.repo.Git("config", "--global", "log.showSignature", "true")
 				s.t.Setenv("GIT_COMMITTER_DATE", "2026-12-27T14:05:00+01:00")
-				s.refuses(0, "y\n", []string{"5"}, again, "skipped push     already up to date\n", "/pulls/1, unchanged\n")
+				s.changesNothing(0, "y\n", []string{"5"}, again, "skipped push     already up to date\n", "/pulls/1, unchanged\n")
 
-				s.onMain("docs: by the minute", map[string]string{"README.md": "weather, by the minute\n"})
+				s.commitOnRemote("docs: by the minute", map[string]string{"README.md": "weather, by the minute\n"})
 				opened = s.editor("feat: four more lines (GH-5)\n")
 				s.takes("y\n", again, "/pulls/1, updated\n")
 				if text, _ := os.ReadFile(opened); !strings.HasPrefix(string(text), "feat: four lines (GH-5)\n\n"+words+"\n"+help) {
@@ -148,8 +140,8 @@ func TestPrNumber(t *testing.T) {
 
 				// checked out, it is a branch like any other
 				s.repo.Git("switch", "--quiet", "pr-5")
-				s.onMain("docs: by the second", map[string]string{"README.md": "weather, by the second\n"})
-				s.refuses(1, "", nil, "error: pr-5 has a merge commit and isn't on top of main\nhint:  git merge origin/main\n")
+				s.commitOnRemote("docs: by the second", map[string]string{"README.md": "weather, by the second\n"})
+				s.changesNothing(1, "", nil, "error: pr-5 has a merge commit and isn't on top of main\nhint:  git merge origin/main\n")
 				s.repo.Git("merge", "--quiet", "origin/main")
 				s.repo.Commit("fix: mine", map[string]string{"mine.txt": "mine\n"})
 				s.succeeds("y\n", nil, "/pulls/1, updated\n")
@@ -157,13 +149,13 @@ func TestPrNumber(t *testing.T) {
 				// cortex pr 5 would remove that, and its hint leads to a branch that cortex pr takes
 				const removes, way = "error: pr-5 has commits that cortex pr 5 would remove\n", "hint:  git switch pr-5 && git pull --ff-only"
 				s.repo.Git("switch", "--quiet", "main")
-				text := s.refuses(1, "", []string{"5"}, "\n+five\n", "\n"+removes+way+"\n")
+				text := s.changesNothing(1, "", []string{"5"}, "\n+five\n", "\n"+removes+way+"\n")
 				s.lacks(text, "[y/N]")
-				s.goesOn("feat: snow", map[string]string{"snow.txt": "white\n"})
-				head := gittest.Run(s.t, s.github.Repo, "git", "rev-parse", "refs/pull/5/head")
-				text = s.refuses(1, "", []string{"5", "--dry-run"}, "\n+white\n", "\n"+removes+way+" && git merge "+head[:7]+"\n")
+				s.addCommit("feat: snow", map[string]string{"snow.txt": "white\n"})
+				head := gittest.Run(s.t, s.github.BareRepo, "git", "rev-parse", "refs/pull/5/head")
+				text = s.changesNothing(1, "", []string{"5", "--dry-run"}, "\n+white\n", "\n"+removes+way+" && git merge "+head[:7]+"\n")
 				s.lacks(text, "git push")
-				s.typed(text)
+				s.typeHint(text)
 				s.succeeds("y\n", nil, "/pulls/1, updated\n")
 				gittest.Run(s.t, s.remote, "git", "merge-base", "--is-ancestor", head, "pr-5")
 				gittest.Run(s.t, s.remote, "git", "cat-file", "-e", "pr-5:mine.txt")
@@ -177,24 +169,24 @@ func TestPrNumber(t *testing.T) {
 				s.takes("y\n", "/pulls/1\n")
 				s.repo.Git("switch", "--quiet", "pr-5")
 				old := s.repo.Git("rev-parse", "pr-5")
-				s.goesOn("fix: snow", map[string]string{"snow.txt": "white\n"})
-				theirs := gittest.Run(s.t, s.github.Repo, "git", "rev-parse", "refs/pull/5/head")
+				s.addCommit("fix: snow", map[string]string{"snow.txt": "white\n"})
+				theirs := gittest.Run(s.t, s.github.BareRepo, "git", "rev-parse", "refs/pull/5/head")
 				s.t.Setenv("GIT_EDITOR", "true")
 				s.takes("y\n", "/pulls/1, updated\n")
 				merge := gittest.Run(s.t, s.remote, "git", "rev-parse", "pr-5")
 
 				const lost = "error: pr-5 on origin has commits that aren't here\nhint:  git pull "
-				asItIs := s.refuses(1, "", []string{"--yes"}, lost+"--no-rebase origin pr-5\n")
+				asItIs := s.changesNothing(1, "", []string{"--yes"}, lost+"--no-rebase origin pr-5\n")
 				s.lacks(asItIs, "checks")
 				s.repo.Commit("fix: mine", map[string]string{"mine.txt": "mine\n"})
-				fixed := s.refuses(1, "", []string{"--yes"}, lost+"--no-rebase origin pr-5\n")
+				fixed := s.changesNothing(1, "", []string{"--yes"}, lost+"--no-rebase origin pr-5\n")
 				s.repo.Git("reset", "--quiet", "--soft", "origin/main")
 				s.repo.Commit("feat: one commit", nil)
-				s.refuses(1, "", []string{"--yes"}, lost+"--rebase origin pr-5\n")
+				s.changesNothing(1, "", []string{"--yes"}, lost+"--rebase origin pr-5\n")
 				s.repo.Git("reset", "--quiet", "--hard", "HEAD@{2}")
 
 				for _, hint := range []string{fixed, asItIs} {
-					s.typed(hint)
+					s.typeHint(hint)
 					s.succeeds("", []string{"--yes"}, "/pulls/1, updated\n")
 					s.proposed(1, s.remote, "pr-5", "feat: four lines (GH-5)", "")
 					gittest.Run(s.t, s.remote, "git", "merge-base", "--is-ancestor", theirs, "pr-5")
@@ -207,26 +199,26 @@ func TestPrNumber(t *testing.T) {
 		{
 			name: "no, no title, a red check and a dry run leave everything as it was; before the yes nothing of it runs",
 			run: func(s *scene) {
-				s.set("repo", checkRuns)
-				s.onMain("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
+				s.setTable("repo", checkRuns)
+				s.commitOnRemote("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
 				s.repo.Git("pull", "--quiet", s.remote, "main")
 				s.others(map[string]string{settings.FlakeFile: gittest.Removed})
-				s.refuses(1, "n\n", []string{"5"}, asked+"Aborted.\n")
-				s.refuses(0, "", []string{"5", "--dry-run"}, "  git switch --detach origin/main\n  git merge --no-ff -m '<title> (GH-5)' ",
+				s.changesNothing(1, "n\n", []string{"5"}, asked+"Aborted.\n")
+				s.changesNothing(0, "", []string{"5", "--dry-run"}, "  git switch --detach origin/main\n  git merge --no-ff -m '<title> (GH-5)' ",
 					"\n  touch \"$RAN\"\n", "\n  git push origin HEAD:refs/heads/pr-5\n  then a pull request into main\n")
 				s.editor("\n\n- Four lines.\n" + help)
-				s.refuses(1, "y\n", []string{"5"}, "error: aborting due to empty title\n")
+				s.changesNothing(1, "y\n", []string{"5"}, "error: aborting due to empty title\n")
 				s.t.Setenv("GIT_EDITOR", "exit 3; vi")
-				s.refuses(1, "y\n", []string{"5"}, "error: exit 3; vi exited with 3\n")
+				s.changesNothing(1, "y\n", []string{"5"}, "error: exit 3; vi exited with 3\n")
 				s.editor("Four lines\n")
-				s.set("commit", "form = true")
-				s.refuses(1, "y\nn\n", []string{"5"}, "Edit it again? [y/N] Aborted.\n")
+				s.setTable("commit", "form = true")
+				s.changesNothing(1, "y\nn\n", []string{"5"}, "Edit it again? [y/N] Aborted.\n")
 				if _, err := os.Stat(s.ran); err == nil {
 					s.t.Errorf("the checks ran")
 				}
-				s.set("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
+				s.setTable("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
 				s.editor("chore: no flake\n")
-				s.refuses(1, "y\n", []string{"5"}, "failed  checks   flake.nix removed\n")
+				s.changesNothing(1, "y\n", []string{"5"}, "failed  checks   flake.nix removed\n")
 			},
 		},
 		{
@@ -252,7 +244,7 @@ func TestPrNumber(t *testing.T) {
 					weather.Git("config", "--global", name, value)
 				}
 				weather.Git("push", "--quiet", s.remote, "main")
-				weather.Git("push", "--quiet", github.Repo, "main")
+				weather.Git("push", "--quiet", github.BareRepo, "main")
 				head := weather.CommitOn("main", "feat: run it\u200b\n\nFixes #9\u200b\nand more", map[string]string{
 					"run.sh": "echo hi\u200b there\n", "logo.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "h\u00e4.txt": "one\n",
 					"say \"hi\"\n.txt": "two\n", "sub": gittest.Gitlink(weather.Git("rev-parse", "main")), "package.lock": "lock = 1\n",
@@ -273,9 +265,9 @@ func TestPrNumber(t *testing.T) {
 				}
 				encoded := written(head, "encoding UTF-16LE\n", "feat: a!\n\nFixes #12\n")
 				head = written(encoded, "", "feat: nul\n\nfirst\x00\nFixes #13 after nul\n")
-				github.Pull(5, "Run\u200b it", "contributor", "run\u200d-it", head, weather.Top)
+				github.SetPull(5, "Run\u200b it", "contributor", "run\u200d-it", head, weather.Top)
 				github.Close(5)
-				text := s.refuses(0, "", []string{"5", "--dry-run"}, "/owner/weather/pull/5 by @contributor -> main, 3 commits\n  Run\\u200b it\n\n  ",
+				text := s.changesNothing(0, "", []string{"5", "--dry-run"}, "/owner/weather/pull/5 by @contributor -> main, 3 commits\n  Run\\u200b it\n\n  ",
 					" feat: nul\n    Author: Contributor <contributor@example.org>\n    first\\x00\n    Fixes #13 after nul\n  ",
 					" feat: a!\n    Author: Contributor <contributor@example.org>\n    Fixes #12\n  ",
 					" feat: run it\\u200b\n    Author: Contributor <contributor@example.org>\n    Fixes #9\\u200b\n    and more\n"+
@@ -309,14 +301,14 @@ func TestPrNumber(t *testing.T) {
 			run: func(s *scene) {
 				const file, right = ".claude/" + settings.FileName, "[repo]\ncheck = \"true\"\n"
 				s.others(map[string]string{file: right + "[forge]\nurl = \"\"\n"})
-				s.lacks(s.refuses(1, "", []string{"5"}, "\n+url = \"\"\n", "\nerror: "+file+":3 on #5: forge can't be set by a project\n"), "[y/N]")
+				s.lacks(s.changesNothing(1, "", []string{"5"}, "\n+url = \"\"\n", "\nerror: "+file+":3 on #5: forge can't be set by a project\n"), "[y/N]")
 
-				s.onMain("chore: a setting", map[string]string{file: right + "formats = \"true\"\n"})
+				s.commitOnRemote("chore: a setting", map[string]string{file: right + "formats = \"true\"\n"})
 				s.repo.Git("pull", "--quiet", s.remote, "main")
 				s.others(map[string]string{"note.txt": "a note\n"})
-				s.lacks(s.refuses(1, "", []string{"5"}, "\n+a note\n", "\nerror: "+file+":3 on origin/main: repo.formats is not a setting\n"), "[y/N]")
+				s.lacks(s.changesNothing(1, "", []string{"5"}, "\n+a note\n", "\nerror: "+file+":3 on origin/main: repo.formats is not a setting\n"), "[y/N]")
 				s.others(map[string]string{file: right})
-				s.refuses(1, "n\n", []string{"5"}, "\n-formats = \"true\"\n", "  check: not set -> true\n", asked,
+				s.changesNothing(1, "n\n", []string{"5"}, "\n-formats = \"true\"\n", "  check: not set -> true\n", asked,
 					"\nwarning: "+file+":3 on origin/main: repo.formats is not a setting\n  the project's settings don't count\n")
 			},
 		},
@@ -326,15 +318,15 @@ func TestPrNumber(t *testing.T) {
 				s.others(map[string]string{"forecast.txt": "one\nzwei\nthree\n"})
 				number := []string{"5"}
 				s.github.Meanwhile = func() { s.pull("feat: more lines", four) }
-				s.refuses(1, "", number, "error: #5 changed while it was fetched\n")
+				s.changesNothing(1, "", number, "error: #5 changed while it was fetched\n")
 				s.others(map[string]string{"forecast.txt": "one\nzwei\nthree\n"})
-				s.onMain("feat: more", map[string]string{"forecast.txt": "one\n2\nthree\n"})
-				text := s.refuses(1, "", number, "error: #5 conflicts with main in forecast.txt\n")
+				s.commitOnRemote("feat: more", map[string]string{"forecast.txt": "one\n2\nthree\n"})
+				text := s.changesNothing(1, "", number, "error: #5 conflicts with main in forecast.txt\n")
 				s.lacks(text, "hint:")
 				head := s.repo.Git("rev-parse", "main")
-				s.github.Pull(5, "Nothing", "contributor", "nothing", head, s.repo.Top)
-				s.refuses(1, "", number, "error: #5 has no commits that main doesn't have\n")
-				s.refuses(1, "", []string{"6"}, "error: #6 not found in owner/weather on github.com\n")
+				s.github.SetPull(5, "Nothing", "contributor", "nothing", head, s.repo.Top)
+				s.changesNothing(1, "", number, "error: #5 has no commits that main doesn't have\n")
+				s.changesNothing(1, "", []string{"6"}, "error: #6 not found in owner/weather on github.com\n")
 			},
 		},
 		{
@@ -343,7 +335,7 @@ func TestPrNumber(t *testing.T) {
 				s.others(four)
 				number := []string{"5"}
 				s.repo.Git("branch", "pr-5", s.repo.CommitOn("main", "fix: mine", map[string]string{"mine.txt": "mine\n"}))
-				listed := s.refuses(0, "", []string{"5", "--dry-run"})
+				listed := s.changesNothing(0, "", []string{"5", "--dry-run"})
 				s.editor("feat: four lines (GH-5)\n")
 				s.takes("y\n", "ok      push     pr-5, not signed\n", "/pulls/1\n")
 				merge, theirs := gittest.Run(s.t, s.remote, "git", "rev-parse", "pr-5"), s.repo.Git("rev-parse", "origin/pr-5^2")
@@ -352,7 +344,7 @@ func TestPrNumber(t *testing.T) {
 				typed := filepath.Join(s.t.TempDir(), "typed")
 				gittest.Run(s.t, s.repo.Top, "git", "clone", "--quiet", s.repo.Top, typed)
 				gittest.Run(s.t, typed, "git", "remote", "set-url", "origin", s.remote)
-				gittest.Run(s.t, typed, "git", "fetch", "--quiet", s.github.Repo, "refs/pull/5/head")
+				gittest.Run(s.t, typed, "git", "fetch", "--quiet", s.github.BareRepo, "refs/pull/5/head")
 				gittest.Run(s.t, typed, "git", "fetch", "--quiet", "origin")
 				s.repo.Git("push", "--quiet", s.remote, ":refs/heads/pr-5")
 				commands := listed[strings.Index(listed, "  git switch "):strings.Index(listed, "  then ")]
@@ -372,13 +364,13 @@ func TestPrNumber(t *testing.T) {
 				const lost = "+four\n\nerror: pr-5 has commits that cortex pr 5 would remove\nhint:  git switch pr-5 && git pull --ff-only"
 				for _, there := range []string{onMerge, fixed, theirs, above, withFix} {
 					s.repo.Git("push", "--quiet", "--force", s.remote, there+":refs/heads/pr-5")
-					s.refuses(1, "", number, lost+"\n")
+					s.changesNothing(1, "", number, lost+"\n")
 				}
 				s.repo.Git("push", "--quiet", "--force", s.remote, other+":refs/heads/pr-5")
-				s.refuses(1, "", number, lost+" && git merge "+theirs[:7]+"\n")
+				s.changesNothing(1, "", number, lost+" && git merge "+theirs[:7]+"\n")
 				// a fix in the merge stays also if it was pushed from here
 				s.repo.Git("push", "--quiet", "--force", "origin", fixed+":refs/heads/pr-5")
-				s.refuses(1, "", number, lost+"\n")
+				s.changesNothing(1, "", number, lost+"\n")
 
 				// a merge from another clone goes if it brought only commits that the pull request still has
 				s.repo.Git("push", "--quiet", "--force", s.remote, merge+":refs/heads/pr-5")
@@ -388,10 +380,10 @@ func TestPrNumber(t *testing.T) {
 				s.takes("y\n", "ok      push     pr-5, signed\n")
 				s.repo.Git("update-ref", "-d", "refs/remotes/origin/pr-5")
 				s.pull("feat: four other lines", four)
-				s.refuses(1, "", number, lost+" && git merge ")
+				s.changesNothing(1, "", number, lost+" && git merge ")
 
 				// and one that main has by now, whoever pushed it
-				s.onMain("feat: all of it", nil)
+				s.commitOnRemote("feat: all of it", nil)
 				gittest.Run(s.t, s.remote, "git", "update-ref", "refs/heads/pr-5", "main~1")
 				s.takes("y\n", "ok      push     pr-5, signed\n")
 			},
@@ -400,25 +392,25 @@ func TestPrNumber(t *testing.T) {
 			name: "without a forge, where it can't run, and a number that is also a branch",
 			run: func(s *scene) {
 				number := []string{"5"}
-				s.refuses(1, "", number, "error: a number needs pr.others, the forge where others open pull requests\n")
+				s.changesNothing(1, "", number, "error: a number needs pr.others, the forge where others open pull requests\n")
 				s.others(four)
 				forge := s.config["forge"]
-				s.set("forge", "")
-				s.refuses(1, "n\n", number, "Run checks and push to origin/pr-5? [y/N] Aborted.\n")
-				s.set("forge", forge)
-				s.set("pr", `others = "https://git.example.org/owner/{repo}"`)
-				gittest.ContainsWrapped(s.t, s.refuses(1, "", number), "error: invalid value 'https://git.example.org/owner/weather' for pr.others\n"+
+				s.setTable("forge", "")
+				s.changesNothing(1, "n\n", number, "Run checks and push to origin/pr-5? [y/N] Aborted.\n")
+				s.setTable("forge", forge)
+				s.setTable("pr", `others = "https://git.example.org/owner/{repo}"`)
+				gittest.ContainsWrapped(s.t, s.changesNothing(1, "", number), "error: invalid value 'https://git.example.org/owner/weather' for pr.others\n"+
 					"hint:  "+strings.TrimSuffix(s.github.Address, "owner/weather")+"<account>/{repo}\n")
-				s.set("pr", fmt.Sprintf("others = %q", strings.TrimSuffix(s.github.Address, "weather")+"{repo}"))
-				s.refuses(1, "n\n", number, asked+"Aborted.\n")
+				s.setTable("pr", fmt.Sprintf("others = %q", strings.TrimSuffix(s.github.Address, "weather")+"{repo}"))
+				s.changesNothing(1, "n\n", number, asked+"Aborted.\n")
 				p := output.Printer{Out: io.Discard, Err: &strings.Builder{}}
 				if code := pr.Run(&p, number); code != 1 || fmt.Sprint(p.Err) != "error: #5 needs a terminal, for the question and the editor\n" {
 					s.t.Errorf("without a terminal: exit %d\n%s", code, p.Err)
 				}
 				s.repo.Git("branch", "5")
-				s.refuses(1, "", number, "error: 5 is both a branch and a pull request number\n")
+				s.changesNothing(1, "", number, "error: 5 is both a branch and a pull request number\n")
 				s.t.Setenv(hooks.ProjectVariable, s.repo.Top)
-				s.refuses(1, "", number, "error: cortex pr 5 runs on your machine, not in a session\n")
+				s.changesNothing(1, "", number, "error: cortex pr 5 runs on your machine, not in a session\n")
 			},
 		},
 	}

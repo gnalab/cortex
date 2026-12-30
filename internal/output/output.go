@@ -16,31 +16,25 @@ import (
 	"cortex/internal/process"
 )
 
-// The columns of a row: its state, what it is about, then the detail, with the time ending at timeEnd.
 const (
-	stateWidth = 8
-	whatWidth  = 9
-	timeEnd    = 58
-	// detailColumn is where a row's detail starts, and where a wrapped detail goes on.
+	stateWidth   = 8
+	whatWidth    = 9
+	timeEnd      = 58
 	detailColumn = stateWidth + whatWidth
 )
 
-// The indentation of a line below a row, and of a line below that one.
 const (
 	lineIndent   = 2
 	detailIndent = 4
 )
 
-// aborted ends a command after a no.
 const aborted = "Aborted."
 
-// maxWidth is the widest a line gets, also in a wider terminal or without one.
+// also in a wider terminal, or without one
 const maxWidth = 100
 
-// pairGap is the space between the columns of Pairs.
 const pairGap = 3
 
-// The states of a row, each a word, with or without color.
 const (
 	ok      = "ok"
 	failed  = "failed"
@@ -48,7 +42,6 @@ const (
 	running = "..."
 )
 
-// The words that start an error, the way out of it, its usage, and something worth knowing.
 const (
 	errorPrefix   = "error: "
 	hintPrefix    = "hint:  "
@@ -56,7 +49,7 @@ const (
 	warningPrefix = "warning: "
 )
 
-// The terminal's own colors and styles, which every theme sets readably.
+// the terminal's own colors, which every theme makes readable
 const (
 	bold   = "1"
 	faint  = "2"
@@ -68,7 +61,7 @@ const (
 
 var stateColors = map[string]string{ok: green, failed: red, running: yellow}
 
-// kind is what a line belongs to; a new kind of block starts after an empty line.
+// a line of another kind starts after an empty line
 type kind int
 
 const (
@@ -84,29 +77,24 @@ const (
 	question
 )
 
-// Printer writes results to Out, errors and warnings to Err, and reads answers from In. It counts what failed.
 type Printer struct {
 	Out, Err io.Writer
 	In       *bufio.Reader
-	// Terminal is an Out that shows colors and lines that rewrite themselves: a terminal, without NO_COLOR.
+	// false with NO_COLOR as well
 	Terminal bool
-	// Width is the terminal's width in columns, or 0 without one; no line is wider, nor wider than maxWidth.
-	Width int
-	// Asks is an In that is a terminal: only there is a question asked; anywhere else its answer is no, unread.
-	Asks bool
-	// Home is the home folder, which Paths writes as ~.
-	Home   string
-	failed int
-	// wrong is an error of the call itself, which decides the exit code.
-	wrong bool
-	last  kind
-	// open is a line that the last write didn't end, such as a question's.
-	open  bool
-	mutex sync.Mutex
-	step  *Step
-	// clock is the time; a test sets its own.
+	// 0 without a terminal
+	Width     int
+	Asks      bool
+	Home      string
+	failed    int
+	wrongCall bool
+	last      kind
+	lineOpen  bool
+	mutex     sync.Mutex
+	step      *Step
+	// nil outside of tests
 	clock func() time.Time
-	// links are the links Link made, whole, which visible lets through.
+	// visible lets them through
 	links sync.Map
 }
 
@@ -117,7 +105,7 @@ func (p *Printer) now() time.Time {
 	return p.clock()
 }
 
-// New prints to the terminal, in color if it is one and NO_COLOR is empty. https://no-color.org
+// https://no-color.org
 func New() *Printer {
 	home, _ := os.UserHomeDir()
 	p := &Printer{Out: os.Stdout, Err: os.Stderr, In: bufio.NewReader(os.Stdin), Home: home,
@@ -127,12 +115,11 @@ func New() *Printer {
 	return p
 }
 
-// interrupted ends the line that a running step or a question left open, so what comes after cortex starts on a
-// new one, and prints nothing more.
 func (p *Printer) interrupted() {
 	// the lock stays taken until cortex ends
 	p.mutex.Lock()
-	if p.open || p.step != nil && p.Terminal {
+	// what comes after cortex starts on a new line
+	if p.lineOpen || p.step != nil && p.Terminal {
 		fmt.Fprint(p.Out, "\n")
 	}
 	p.step = nil
@@ -143,7 +130,6 @@ func isTerminal(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-// width is how wide a line may be.
 func (p *Printer) width() int {
 	if p.Width > 0 && p.Width < maxWidth {
 		return p.Width
@@ -151,7 +137,6 @@ func (p *Printer) width() int {
 	return maxWidth
 }
 
-// Head is the first line: the repo and what it is about, and the lines that belong to it, such as a title, below it.
 func (p *Printer) Head(repo, about string, below ...string) {
 	p.write(head, false, p.color(bold, repo)+"  "+p.visible(about)+"\n")
 	for _, line := range below {
@@ -159,12 +144,10 @@ func (p *Printer) Head(repo, about string, below ...string) {
 	}
 }
 
-// Ok is a result that went as it should.
 func (p *Printer) Ok(what, detail string) {
 	p.row(ok, what, detail, "")
 }
 
-// Failed is a result that didn't, with the lines that say why below it.
 func (p *Printer) Failed(what, detail string, reasons ...string) {
 	p.failed++
 	p.row(failed, what, detail, "")
@@ -173,18 +156,15 @@ func (p *Printer) Failed(what, detail string, reasons ...string) {
 	}
 }
 
-// Skipped is a step that didn't run, and why.
 func (p *Printer) Skipped(what, detail string) {
 	p.row(skipped, what, detail, "")
 }
 
 func (p *Printer) row(state, what, detail, took string) {
-	p.write(results, false, strings.Join(p.format(state, what, detail, took), "\n")+"\n")
+	p.write(results, false, strings.Join(p.rowLines(state, what, detail, took), "\n")+"\n")
 }
 
-// format is a row as its lines: a detail too wide goes on below itself, and the time ends at timeEnd or after the
-// detail's last line.
-func (p *Printer) format(state, what, detail, took string) []string {
+func (p *Printer) rowLines(state, what, detail, took string) []string {
 	room := p.width() - detailColumn
 	if took != "" {
 		room -= len(took) + 2
@@ -217,37 +197,30 @@ func pad(text string, width int) string {
 	return text + " "
 }
 
-// Line is something to know below a result, or a line of what will happen.
 func (p *Printer) Line(text string) {
 	p.indented(lines, lineIndent, "", p.visible(text), true)
 }
 
-// Detail belongs to the line above it, such as a git command or the reason of a failure.
 func (p *Printer) Detail(text string) {
 	p.indented(lines, detailIndent, faint, p.visible(text), true)
 }
 
-// indented writes text at an indentation, in the color of the code, wrapped at the width with the same indentation:
-// by words, or for text whose spaces count, by characters.
-func (p *Printer) indented(of kind, indent int, code, text string, words bool) {
-	p.indentedAfter(of, false, indent, "", code, text, words)
+func (p *Printer) indented(of kind, indent int, code, text string, byWords bool) {
+	p.indentedAfter(of, false, indent, "", code, text, byWords)
 }
 
-// indentedAfter is indented, in a block of its own if opens, with each line of the text after the marker, which a
-// wrapped line repeats.
-func (p *Printer) indentedAfter(of kind, opens bool, indent int, marker, code, text string, words bool) {
+func (p *Printer) indentedAfter(of kind, opens bool, indent int, marker, code, text string, byWords bool) {
 	if text == "" && marker == "" {
 		p.write(of, opens, "\n")
 		return
 	}
 	var out strings.Builder
-	for _, part := range wrap(text, max(p.width()-indent-len(marker), 1), words) {
+	for _, part := range wrap(text, max(p.width()-indent-len(marker), 1), byWords) {
 		out.WriteString(strings.Repeat(" ", indent) + p.color(code, marker+part) + "\n")
 	}
 	p.write(of, opens, out.String())
 }
 
-// Pairs are lines of two columns, the first as wide as its widest, and the second cut where the line would wrap.
 func (p *Printer) Pairs(pairs [][2]string) {
 	widest := 0
 	for _, pair := range pairs {
@@ -260,15 +233,12 @@ func (p *Printer) Pairs(pairs [][2]string) {
 	}
 }
 
-// Command is a command that a dry run lists, in a block of its own.
 func (p *Printer) Command(text string) {
-	p.write(commands, false, p.typed(strings.Repeat(" ", lineIndent), text, ""))
+	p.write(commands, false, p.commandLines(strings.Repeat(" ", lineIndent), text, ""))
 }
 
-// typed are the lines of a command to type, after the prefix and in the color of the code. Where it wraps, a backslash
-// keeps it one command for the shell, so it wraps only between words and not inside quotes; a word too wide for a line
-// passes the edge.
-func (p *Printer) typed(prefix, command, code string) string {
+// a backslash keeps a wrapped command one for the shell, so it never wraps in quotes; a word too wide passes the edge
+func (p *Printer) commandLines(prefix, command, code string) string {
 	const goesOn = " \\"
 	words := strings.Split(holdQuoted(p.visible(command)), " ")
 	for i, word := range words {
@@ -295,10 +265,9 @@ func (p *Printer) typed(prefix, command, code string) string {
 	return out.String()
 }
 
-// heldSpace stands for a space that a line doesn't wrap at.
+// a space that a line doesn't wrap at
 const heldSpace = "\x00"
 
-// holdQuoted returns a command with heldSpace for the spaces inside quotes and those after a backslash.
 func holdQuoted(command string) string {
 	var held strings.Builder
 	var quote rune
@@ -321,46 +290,40 @@ func holdQuoted(command string) string {
 	return held.String()
 }
 
-// Text is a line of its own, such as where to read more.
 func (p *Printer) Text(text string) {
 	p.indented(texts, 0, "", p.visible(text), true)
 }
 
-// Raw is another program's output, below the line it belongs to, line by line as it wrote them.
 func (p *Printer) Raw(text string) {
 	for _, line := range Lines(text) {
 		p.indented(program, lineIndent, faint, p.visible(line), false)
 	}
 }
 
-// Warning is something worth knowing, with the lines that belong to it below it.
 func (p *Printer) Warning(text string, below ...string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	p.message(p.color(yellow, strings.TrimSpace(warningPrefix)), p.visible(p.Paths(text)))
+	p.message(p.color(yellow, strings.TrimSpace(warningPrefix)), p.visible(p.HomeAsTilde(text)))
 	for _, line := range below {
-		p.messageLine(lineIndent, p.visible(p.Paths(line)), true)
+		p.messageLine(lineIndent, p.visible(p.HomeAsTilde(line)), true)
 	}
 }
 
-// Hint is the command to type after something that stopped, which is no error of its own.
 func (p *Printer) Hint(command string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	p.hint(command)
 }
 
-// hint is Hint for a caller that holds the lock.
+// the caller holds the lock
 func (p *Printer) hint(command string) {
-	p.writeTo(p.Err, messages, false, p.typed(hintPrefix, command, ""))
+	p.writeTo(p.Err, messages, false, p.commandLines(hintPrefix, command, ""))
 }
 
-// Ask asks a question that names its action, with no as the default: y or yes answers it; anything else, Enter, no
-// answer and an In that isn't a terminal, is no, which ends the command with Aborted. and exit code 1, so that a
-// script knows nothing happened.
 func (p *Printer) Ask(action string) bool {
 	p.write(question, true, p.color(blue, p.visible(action)+"? [y/N]")+" ")
 	answer := ""
+	// without a terminal nothing is read, and the answer is no
 	if p.Asks {
 		answer, _ = p.In.ReadString('\n')
 	}
@@ -370,12 +333,12 @@ func (p *Printer) Ask(action string) bool {
 	if answer = strings.ToLower(strings.TrimSpace(answer)); answer == "y" || answer == "yes" {
 		return true
 	}
+	// a no counts as failed, so that a script knows that nothing happened
 	p.failed++
 	p.write(question, false, aborted+"\n")
 	return false
 }
 
-// AskAgain shows what is wrong and asks whether to try again; after a yes, the errors don't count.
 func (p *Printer) AskAgain(problems []error, action string) bool {
 	failed := p.failed
 	for _, problem := range problems {
@@ -384,11 +347,11 @@ func (p *Printer) AskAgain(problems []error, action string) bool {
 	if !p.Ask(action) {
 		return false
 	}
+	// after a yes, the errors don't count
 	p.failed = failed
 	return true
 }
 
-// Link is text that opens the address in a terminal that supports it; elsewhere the address follows the text.
 // https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
 func (p *Printer) Link(text, address string) string {
 	if !p.Terminal {
@@ -399,38 +362,30 @@ func (p *Printer) Link(text, address string) string {
 	return link
 }
 
-// WayOut is an error with a hint below it.
 type WayOut interface {
 	WayOut() string
 }
 
-// CommandOut is an error whose hint is a command to type.
 type CommandOut interface {
 	CommandOut() string
 }
 
-// Below is an error with lines that belong to it below it, such as the files it is about.
 type Below interface {
 	Below() []string
 }
 
-// Usage is an error of the command line, with the form the command takes.
 type Usage interface {
 	Usage() string
 }
 
-// wrongCall is the mark of an error of the call itself: a command, an argument, an option or a value it doesn't take.
 type wrongCall interface {
 	wrongCall()
 }
 
-// Error names the thing and the reason, and on the next line the way out or the usage if the error has one; a
-// program that failed is named with its command and exit code, and what it wrote follows line by line. It counts as
-// failed, or as a wrong call.
 func (p *Printer) Error(err error) {
 	p.failed++
 	var wrong wrongCall
-	p.wrong = p.wrong || errors.As(err, &wrong)
+	p.wrongCall = p.wrongCall || errors.As(err, &wrong)
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	text, below := err.Error(), []string(nil)
@@ -444,13 +399,13 @@ func (p *Printer) Error(err error) {
 	if errors.As(err, &about) {
 		below = about.Below()
 	}
-	p.message(p.color(red, strings.TrimSpace(errorPrefix)), p.visible(p.Paths(text)))
+	p.message(p.color(red, strings.TrimSpace(errorPrefix)), p.visible(p.HomeAsTilde(text)))
 	for _, line := range below {
-		p.messageLine(lineIndent, p.visible(p.Paths(line)), false)
+		p.messageLine(lineIndent, p.visible(p.HomeAsTilde(line)), false)
 	}
 	var way WayOut
 	if errors.As(err, &way) && way.WayOut() != "" {
-		p.prefixed(hintPrefix, p.visible(p.Paths(way.WayOut())))
+		p.prefixed(hintPrefix, p.visible(p.HomeAsTilde(way.WayOut())))
 	}
 	var command CommandOut
 	if errors.As(err, &command) {
@@ -462,12 +417,12 @@ func (p *Printer) Error(err error) {
 	}
 }
 
-// message is a line of Err that starts with a word such as error:, colored as given; the caller holds the lock.
+// the caller holds the lock
 func (p *Printer) message(word, text string) {
 	p.prefixed(word+" ", text)
 }
 
-// prefixed is a line of Err after its prefix, wrapped below the text; the caller holds the lock.
+// the caller holds the lock
 func (p *Printer) prefixed(prefix, text string) {
 	indent := measure(prefix)
 	parts := wrap(text, max(p.width()-indent, 1), true)
@@ -482,39 +437,36 @@ func (p *Printer) prefixed(prefix, text string) {
 	p.writeTo(p.Err, messages, false, out.String())
 }
 
-// messageLine is a line of Err below a message, indented; the caller holds the lock.
-func (p *Printer) messageLine(indent int, text string, words bool) {
+// the caller holds the lock
+func (p *Printer) messageLine(indent int, text string, byWords bool) {
 	if text == "" {
 		p.writeTo(p.Err, messages, false, "\n")
 		return
 	}
 	var out strings.Builder
-	for _, part := range wrap(text, max(p.width()-indent, 1), words) {
+	for _, part := range wrap(text, max(p.width()-indent, 1), byWords) {
 		out.WriteString(strings.Repeat(" ", indent) + part + "\n")
 	}
 	p.writeTo(p.Err, messages, false, out.String())
 }
 
-// Path is a path as the owner reads it: from the current folder if it lies there, otherwise from ~.
-func (p *Printer) Path(path string) string {
+func (p *Printer) PathShown(path string) string {
 	if here, err := os.Getwd(); err == nil {
 		if relative, err := filepath.Rel(here, path); err == nil && relative != ".." &&
 			!strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			return relative
 		}
 	}
-	return p.Paths(path)
+	return p.HomeAsTilde(path)
 }
 
-// Paths writes the home folder in text as ~.
-func (p *Printer) Paths(text string) string {
+func (p *Printer) HomeAsTilde(text string) string {
 	if p.Home == "" {
 		return text
 	}
 	return strings.ReplaceAll(text, p.Home+"/", "~/")
 }
 
-// List is the items with a comma between them and the conjunction, such as and, before the last.
 func List(items []string, conjunction string) string {
 	if len(items) < 2 {
 		return strings.Join(items, "")
@@ -523,7 +475,6 @@ func List(items []string, conjunction string) string {
 	return strings.Join(items[:last], ", ") + " " + conjunction + " " + items[last]
 }
 
-// Count is a number with its noun, in the plural where it isn't one.
 func Count(number int, noun string) string {
 	if number == 1 {
 		return "1 " + noun
@@ -531,7 +482,6 @@ func Count(number int, noun string) string {
 	return fmt.Sprintf("%d %ss", number, noun)
 }
 
-// Size is a number of bytes in the largest unit it fills, in powers of 1024, rounded to a whole number.
 func Size(bytes int64) string {
 	const kib, mib = 1 << 10, 1 << 20
 	switch {
@@ -543,13 +493,11 @@ func Size(bytes int64) string {
 	return Count(int(bytes), "byte")
 }
 
-// WrongCallCode is the exit code after a wrong call; anything else that fails ends with 1.
 const WrongCallCode = 2
 
-// Code is the exit code: 0 only if nothing failed.
 func (p *Printer) Code() int {
 	switch {
-	case p.wrong:
+	case p.wrongCall:
 		return WrongCallCode
 	case p.failed > 0:
 		return 1
@@ -557,15 +505,13 @@ func (p *Printer) Code() int {
 	return 0
 }
 
-// write prints text of a kind to Out, after an empty line if it opens a block or the kind of block changes, and keeps
-// a running step below it.
 func (p *Printer) write(of kind, opens bool, text string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	p.writeTo(p.Out, of, opens, text)
 }
 
-// writeTo is write to Out or Err; the caller holds the lock.
+// the caller holds the lock
 func (p *Printer) writeTo(to io.Writer, of kind, opens bool, text string) {
 	p.clear()
 	if p.last != none && (opens || of != p.last) {
@@ -573,7 +519,7 @@ func (p *Printer) writeTo(to io.Writer, of kind, opens bool, text string) {
 	}
 	fmt.Fprint(to, text)
 	p.last = of
-	p.open = !strings.HasSuffix(text, "\n")
+	p.lineOpen = !strings.HasSuffix(text, "\n")
 	p.draw()
 }
 
@@ -590,7 +536,7 @@ type problem struct{ text, wayOut string }
 func (p problem) Error() string  { return p.text }
 func (p problem) WayOut() string { return p.wayOut }
 
-// Problem is an error with a hint that says what the reader can't know from the error.
+// the hint says what the reader can't know from the error
 func Problem(text, wayOut string) error {
 	return problem{text, wayOut}
 }
@@ -600,7 +546,6 @@ type commandProblem struct{ text, command string }
 func (c commandProblem) Error() string      { return c.text }
 func (c commandProblem) CommandOut() string { return c.command }
 
-// CommandProblem is an error whose hint is the command to type.
 func CommandProblem(text, command string) error {
 	return commandProblem{text, command}
 }
@@ -610,7 +555,6 @@ type filesProblem struct {
 	files []string
 }
 
-// mostFiles is how many files an error names.
 const mostFiles = 10
 
 func (f filesProblem) Error() string { return f.text }
@@ -621,7 +565,6 @@ func (f filesProblem) Below() []string {
 	return f.files
 }
 
-// FilesProblem is an error about files, which stand below it.
 func FilesProblem(text string, files []string) error {
 	return filesProblem{text, files}
 }
@@ -632,7 +575,6 @@ func (u usageError) Error() string { return u.text }
 func (u usageError) Usage() string { return u.usage }
 func (usageError) wrongCall()      {}
 
-// UsageError is an error of the command line, and the form the command takes.
 func UsageError(text, usage string) error {
 	return usageError{text, usage}
 }
@@ -642,12 +584,10 @@ type wrongCallError struct{ error }
 func (w wrongCallError) Unwrap() error { return w.error }
 func (wrongCallError) wrongCall()      {}
 
-// WrongCall is err as an error of the call itself, such as a command that doesn't exist or a value an option doesn't take.
 func WrongCall(err error) error {
 	return wrongCallError{err}
 }
 
-// Step is something that runs for a while: in a terminal its row shows the seconds until its result replaces it.
 type Step struct {
 	p            *Printer
 	what, detail string
@@ -656,10 +596,8 @@ type Step struct {
 	stopped      sync.WaitGroup
 }
 
-// tick is how often a running step's seconds change.
 const tick = time.Second
 
-// Start begins a step.
 func (p *Printer) Start(what, detail string) *Step {
 	s := &Step{p: p, what: what, detail: detail, started: p.now(), stop: make(chan struct{})}
 	if !p.Terminal {
@@ -693,12 +631,10 @@ func (p *Printer) Start(what, detail string) *Step {
 	return s
 }
 
-// lines are the running step's row, with its seconds in the column of the time, as drawn.
 func (s *Step) lines() []string {
-	return s.p.format(running, s.what, s.detail, fmt.Sprintf("%d s", int(s.p.now().Sub(s.started).Seconds())))
+	return s.p.rowLines(running, s.what, s.detail, fmt.Sprintf("%d s", int(s.p.now().Sub(s.started).Seconds())))
 }
 
-// draw shows the running step, if there is one, below what is printed; the cursor stays at its end.
 func (p *Printer) draw() {
 	if p.step == nil || !p.Terminal {
 		return
@@ -706,7 +642,6 @@ func (p *Printer) draw() {
 	fmt.Fprint(p.Out, strings.Join(p.step.lines(), "\n"))
 }
 
-// clear takes the running step's lines away again.
 func (p *Printer) clear() {
 	if p.step == nil || !p.Terminal {
 		return
@@ -714,7 +649,6 @@ func (p *Printer) clear() {
 	fmt.Fprint(p.Out, "\r\x1b[2K"+strings.Repeat("\x1b[1A\r\x1b[2K", len(p.step.lines())-1))
 }
 
-// end stops the step's seconds and takes its lines away.
 func (s *Step) end() string {
 	if s.p.Terminal {
 		close(s.stop)
@@ -727,12 +661,10 @@ func (s *Step) end() string {
 	return took(s.p.now().Sub(s.started))
 }
 
-// Ok ends the step as it should.
 func (s *Step) Ok(detail string) {
 	s.p.row(ok, s.what, detail, s.end())
 }
 
-// Failed ends the step with what failed, and the reasons below it.
 func (s *Step) Failed(detail string, reasons ...string) {
 	s.p.failed++
 	s.p.row(failed, s.what, detail, s.end())
@@ -741,12 +673,11 @@ func (s *Step) Failed(detail string, reasons ...string) {
 	}
 }
 
-// End ends the step without a row of its own, since what follows says how it ended.
+// without a row, since what follows says how the step ended
 func (s *Step) End() {
 	s.end()
 }
 
-// took is a time span as a row shows it: whole seconds, with minutes from one on; nothing below a second.
 func took(span time.Duration) string {
 	seconds := int(span.Seconds())
 	switch {

@@ -1,5 +1,5 @@
-// Text from elsewhere made visible: control characters, and those that show nothing or turn the direction of text, are
-// shown as escapes instead of acting on the terminal. https://trojansource.codes
+// Text from elsewhere made visible: characters that would act on the terminal or show nothing become escapes.
+// https://trojansource.codes
 package output
 
 import (
@@ -9,14 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-// closeLink ends a link of the terminal.
 const closeLink = "\x1b]8;;\x1b\\"
 
-// visible is text with every character that would act on the terminal or show nothing written as an escape; a tab
-// stays, and so does a whole link, its start, text and end, that Link made.
 func (p *Printer) visible(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); {
+		// only a whole link that Link made, since text from elsewhere may hold a part of one
 		if link := p.linkAt(text[i:]); link != "" {
 			out.WriteString(link)
 			i += len(link)
@@ -42,16 +40,14 @@ func (p *Printer) visible(text string) string {
 	return out.String()
 }
 
-// invisible tells whether a character shows nothing or changes how the text around it shows: a format character,
-// such as one that turns the direction of text or a zero width space, a variation selector, Mongolian's included, the
-// combining grapheme joiner, a filler of Hangul, the braille blank, or a line or paragraph separator.
+// format characters, variation selectors with Mongolian's, the combining grapheme joiner, Hangul fillers, the braille
+// blank, and the separators of lines and paragraphs
 func invisible(r rune) bool {
 	return unicode.Is(unicode.Cf, r) || r >= 0xfe00 && r <= 0xfe0f || r >= 0xe0100 && r <= 0xe01ef ||
 		r >= 0x180b && r <= 0x180f || r == 0x034f || r == 0x115f || r == 0x1160 || r == 0x3164 || r == 0xffa0 ||
 		r == 0x2800 || r == 0x2028 || r == 0x2029
 }
 
-// linkAt is a whole link that Link made, if text begins with one.
 func (p *Printer) linkAt(text string) string {
 	found := ""
 	p.links.Range(func(key, _ any) bool {
@@ -64,8 +60,6 @@ func (p *Printer) linkAt(text string) string {
 	return found
 }
 
-// Lines are another program's output split where a newline, a carriage return or both end a line, without
-// the empty ones at the start and the end; output of nothing but line ends has none.
 func Lines(text string) []string {
 	text = strings.Trim(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
 	if text == "" {

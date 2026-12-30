@@ -1,4 +1,4 @@
-// Test of the program itself: a call that no command takes, the help of each command, and where the output has color.
+// Test of the program itself.
 package main
 
 import (
@@ -15,7 +15,7 @@ func TestCortex(t *testing.T) {
 	cases := []struct {
 		name      string
 		arguments []string
-		// terminal has the null device stand for one on standard output, so want is only what goes to standard error.
+		// the null device stands for one on standard output, so want is only what goes to standard error
 		terminal bool
 		noColor  string
 		want     string

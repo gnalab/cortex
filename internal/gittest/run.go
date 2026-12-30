@@ -1,4 +1,4 @@
-// A command of cortex in a test: with its answers from a reader, or as a program of its own that a signal interrupts.
+// Runs a command of cortex with answers from a reader, or as a program of its own that a signal interrupts.
 package gittest
 
 import (
@@ -15,11 +15,9 @@ import (
 	"cortex/internal/output"
 )
 
-// Command is the function that runs a command of cortex.
 type Command func(p *output.Printer, arguments []string) int
 
-// Main runs the test binary as a command of cortex when it is started as "<binary> <command> <arguments>", and the
-// tests otherwise.
+// the test binary is the command if it is started as "<binary> <command> <arguments>", as Interrupt does
 func Main(m *testing.M, name string, run Command) {
 	if len(os.Args) > 1 && os.Args[1] == name {
 		p := output.New()
@@ -30,7 +28,6 @@ func Main(m *testing.M, name string, run Command) {
 	os.Exit(m.Run())
 }
 
-// Answer runs a command with its answers read from in, as a terminal would, and returns its output and exit code.
 func Answer(run Command, in io.Reader, arguments ...string) (string, int) {
 	var out bytes.Buffer
 	p := &output.Printer{Out: &out, Err: &out, In: bufio.NewReader(in), Home: os.Getenv("HOME"), Asks: true}
@@ -38,7 +35,7 @@ func Answer(run Command, in io.Reader, arguments ...string) (string, int) {
 	return out.String(), code
 }
 
-// Meanwhile is an answer that does something first, as someone would while cortex waits for it.
+// someone does First while cortex waits for the answer
 type Meanwhile struct {
 	First func()
 	io.Reader
@@ -52,8 +49,7 @@ func (m *Meanwhile) Read(buffer []byte) (int, error) {
 	return m.Reader.Read(buffer)
 }
 
-// Interrupt runs a command as a program of its own, for which the test needs Main, sends it the signal once ready
-// holds for its output, and returns the output, the folder for temporary files it had, and how it ended.
+// The test needs Main. It returns the output, the folder that was its TMPDIR, and how the command ended.
 func Interrupt(t *testing.T, ready func(text string) bool, signal syscall.Signal, name string,
 	arguments ...string) (string, string, syscall.WaitStatus) {
 	t.Helper()

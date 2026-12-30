@@ -1,4 +1,4 @@
-// Test of pre-commit: formatting what is staged, plain markdown, and instruction files with the memory elsewhere.
+// Test of pre-commit.
 package hooks_test
 
 import (
@@ -10,16 +10,15 @@ import (
 	"cortex/internal/gittest"
 )
 
-// The stand-in formatter formats every file of the copy, as nix fmt does without arguments.
-const standIn = `[repo]
+// every file of the copy, as nix fmt does without arguments
+const standInFormatter = `[repo]
 format = 'git ls-files -z | xargs -0 sed -i s/unformatted/formatted/'
 `
 
 func TestPreCommit(t *testing.T) {
-	// corrects stages a text and the correction of a mistake that the default branch has
-	corrects := func(text string) func(t *testing.T, repo *gittest.Repo) string {
+	stageCorrection := func(text string) func(t *testing.T, repo *gittest.Repo) string {
 		return func(t *testing.T, repo *gittest.Repo) string {
-			repo.Commit("chore: a setting", mistaken)
+			repo.Commit("chore: a setting", mistakenFile)
 			repo.AddOrigin("main")
 			repo.Write(map[string]string{".claude/cortex.toml": "[repo]\n", "a.md": text})
 			repo.Git("add", "--all")
@@ -27,60 +26,57 @@ func TestPreCommit(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name     string
-		settings string
-		// prepare changes the repo after its first commit; commit is the git command, which runs once more if again is set.
-		prepare func(t *testing.T, repo *gittest.Repo) string
-		commit  []string
-		again   bool
-		refused bool
-		output  []string
-		// files are the contents wanted in HEAD and in the work tree; staged are those wanted in the index apart from HEAD;
-		// outside are those wanted in the files beside the repo.
-		files, worktree, staged, outside map[string]string
+		name                                         string
+		settings                                     string
+		prepare                                      func(t *testing.T, repo *gittest.Repo) string
+		commit                                       []string
+		again                                        bool
+		refused                                      bool
+		output                                       []string
+		committed, worktree, stagedLater, besideRepo map[string]string
 	}{
 		{
 			name:     "formatted and taken back",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				repo.Write(map[string]string{"a.txt": "unformatted\n", "docs/b c.txt": "unformatted\n"})
 				repo.Git("add", "a.txt", "docs/b c.txt")
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: a"},
-			files:    map[string]string{"a.txt": "formatted\n", "docs/b c.txt": "formatted\n"},
-			worktree: map[string]string{"a.txt": "formatted\n", "docs/b c.txt": "formatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			committed: map[string]string{"a.txt": "formatted\n", "docs/b c.txt": "formatted\n"},
+			worktree:  map[string]string{"a.txt": "formatted\n", "docs/b c.txt": "formatted\n"},
 		},
 		{
 			name:     "a file the commit doesn't change stays out",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				repo.Commit("feat: old", map[string]string{"old.txt": "unformatted\n"})
 				repo.Write(map[string]string{"a.txt": "unformatted\n"})
 				repo.Git("add", "a.txt")
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: a"},
-			files:    map[string]string{"a.txt": "formatted\n", "old.txt": "unformatted\n"},
-			worktree: map[string]string{"old.txt": "unformatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			committed: map[string]string{"a.txt": "formatted\n", "old.txt": "unformatted\n"},
+			worktree:  map[string]string{"old.txt": "unformatted\n"},
 		},
 		{
 			name:     "a file staged in part is named and left as it is",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				repo.Write(map[string]string{"a.txt": "unformatted 1\n"})
 				repo.Git("add", "a.txt")
 				repo.Write(map[string]string{"a.txt": "unformatted 1\nunformatted 2\n"})
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: a"},
-			output:   []string{"skipped format   a.txt has unstaged changes\n"},
-			files:    map[string]string{"a.txt": "unformatted 1\n"},
-			worktree: map[string]string{"a.txt": "unformatted 1\nunformatted 2\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			output:    []string{"skipped format   a.txt has unstaged changes\n"},
+			committed: map[string]string{"a.txt": "unformatted 1\n"},
+			worktree:  map[string]string{"a.txt": "unformatted 1\nunformatted 2\n"},
 		},
 		{
 			name:     "a commit of a named file stops once, and a file staged apart stays",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				repo.Commit("feat: two", map[string]string{"a.txt": "one\n", "g.txt": "one\n"})
 				repo.Write(map[string]string{"g.txt": "unformatted g\n"})
@@ -88,24 +84,24 @@ func TestPreCommit(t *testing.T) {
 				repo.Write(map[string]string{"a.txt": "unformatted a\n"})
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: a", "a.txt"},
-			again:    true,
-			output:   []string{"error: formatted a.txt, commit again\n"},
-			files:    map[string]string{"a.txt": "formatted a\n", "g.txt": "one\n"},
-			worktree: map[string]string{"a.txt": "formatted a\n", "g.txt": "unformatted g\n"},
-			staged:   map[string]string{"g.txt": "unformatted g\n"},
+			commit:      []string{"commit", "-m", "feat: a", "a.txt"},
+			again:       true,
+			output:      []string{"error: formatted a.txt, commit again\n"},
+			committed:   map[string]string{"a.txt": "formatted a\n", "g.txt": "one\n"},
+			worktree:    map[string]string{"a.txt": "formatted a\n", "g.txt": "unformatted g\n"},
+			stagedLater: map[string]string{"g.txt": "unformatted g\n"},
 		},
 		{
 			name:     "a commit with -a at the first try",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				repo.Commit("feat: a", map[string]string{"a.txt": "one\n"})
 				repo.Write(map[string]string{"a.txt": "unformatted\n"})
 				return repo.Top
 			},
-			commit:   []string{"commit", "-a", "-m", "feat: a"},
-			files:    map[string]string{"a.txt": "formatted\n"},
-			worktree: map[string]string{"a.txt": "formatted\n"},
+			commit:    []string{"commit", "-a", "-m", "feat: a"},
+			committed: map[string]string{"a.txt": "formatted\n"},
+			worktree:  map[string]string{"a.txt": "formatted\n"},
 		},
 		{
 			name: "a formatter reached through links inside the repo",
@@ -123,9 +119,9 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "a.txt")
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: a"},
-			files:    map[string]string{"a.txt": "formatted\n"},
-			worktree: map[string]string{"a.txt": "formatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			committed: map[string]string{"a.txt": "formatted\n"},
+			worktree:  map[string]string{"a.txt": "formatted\n"},
 		},
 		{
 			name: "links out of the repo, added and turned into one, and a link turned into a file",
@@ -152,23 +148,23 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "--all")
 				return repo.Top
 			},
-			commit:   []string{"commit", "-m", "feat: links"},
-			files:    map[string]string{"was-link.txt": "formatted\n", "kept.txt": "unformatted\n"},
-			worktree: map[string]string{"was-link.txt": "formatted\n", "kept.txt": "unformatted\n"},
-			outside:  map[string]string{"a.txt": "unformatted\n", "b.txt": "unformatted\n", "c.txt": "unformatted\n"},
+			commit:     []string{"commit", "-m", "feat: links"},
+			committed:  map[string]string{"was-link.txt": "formatted\n", "kept.txt": "unformatted\n"},
+			worktree:   map[string]string{"was-link.txt": "formatted\n", "kept.txt": "unformatted\n"},
+			besideRepo: map[string]string{"a.txt": "unformatted\n", "b.txt": "unformatted\n", "c.txt": "unformatted\n"},
 		},
 		{
 			name:     "a commit in a linked worktree",
-			settings: standIn,
+			settings: standInFormatter,
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				folder := filepath.Join(t.TempDir(), "forecast-view")
 				repo.Git("worktree", "add", "--quiet", "-b", "forecast-view", folder)
 				gittest.Run(t, folder, "sh", "-c", "printf 'unformatted\\n' > a.txt && git add a.txt")
 				return folder
 			},
-			commit:   []string{"commit", "-m", "feat: a"},
-			files:    map[string]string{"a.txt": "formatted\n"},
-			worktree: map[string]string{"a.txt": "formatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			committed: map[string]string{"a.txt": "formatted\n"},
+			worktree:  map[string]string{"a.txt": "formatted\n"},
 		},
 		{
 			name: "a commit that changes no file, without the formatter",
@@ -177,8 +173,8 @@ func TestPreCommit(t *testing.T) {
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				return repo.Top
 			},
-			commit: []string{"commit", "--amend", "-m", "feat: start again"},
-			files:  map[string]string{"README.md": "# weather\n"},
+			commit:    []string{"commit", "--amend", "-m", "feat: start again"},
+			committed: map[string]string{"README.md": "# weather\n"},
 		},
 		{
 			name: "a flake without a formatter",
@@ -189,9 +185,9 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "--all")
 				return repo.Top
 			},
-			commit: []string{"commit", "-m", "feat: a"},
-			output: []string{"skipped format   no formatter in flake.nix\n"},
-			files:  map[string]string{"a.txt": "unformatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			output:    []string{"skipped format   no formatter in flake.nix\n"},
+			committed: map[string]string{"a.txt": "unformatted\n"},
 		},
 		{
 			name: "no flake",
@@ -200,9 +196,9 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "--all")
 				return repo.Top
 			},
-			commit: []string{"commit", "-m", "feat: a"},
-			output: []string{"skipped format   no flake.nix\n"},
-			files:  map[string]string{"a.txt": "unformatted\n"},
+			commit:    []string{"commit", "-m", "feat: a"},
+			output:    []string{"skipped format   no flake.nix\n"},
+			committed: map[string]string{"a.txt": "unformatted\n"},
 		},
 		{
 			name:     "an em dash in markdown with commit.plain",
@@ -249,8 +245,8 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "--all")
 				return repo.Top
 			},
-			commit: []string{"commit", "-m", "docs: dry"},
-			files:  map[string]string{"README.md": "sunny \u2014 warm\nand dry\n"},
+			commit:    []string{"commit", "-m", "docs: dry"},
+			committed: map[string]string{"README.md": "sunny \u2014 warm\nand dry\n"},
 		},
 		{
 			name:     "über and keyboard signs in markdown with commit.plain",
@@ -260,8 +256,8 @@ func TestPreCommit(t *testing.T) {
 				repo.Git("add", "--all")
 				return repo.Top
 			},
-			commit: []string{"commit", "-m", "docs: weather"},
-			files:  map[string]string{"README.md": "# weather\n\nüber Nacht, 20 °C, € 5, § 3\n"},
+			commit:    []string{"commit", "-m", "docs: weather"},
+			committed: map[string]string{"README.md": "# weather\n\nüber Nacht, 20 °C, € 5, § 3\n"},
 		},
 		{
 			name: "instruction files added, with the memory elsewhere",
@@ -306,21 +302,21 @@ func TestPreCommit(t *testing.T) {
 			output:  []string{".claude belongs in the memory", "CLAUDE.md belongs in the memory"},
 		},
 		{
-			name:     "a mistake in the project's file on the default branch: a warning, and nothing is formatted",
-			settings: standIn + "[commit]\nplain = true\n",
-			prepare:  corrects("unformatted\n"),
-			commit:   []string{"commit", "-m", "fix: the setting"},
-			output:   []string{warned},
-			files:    map[string]string{"a.md": "unformatted\n", ".claude/cortex.toml": "[repo]\n"},
-			worktree: map[string]string{"a.md": "unformatted\n"},
+			name:      "a mistake in the project's file on the default branch: a warning, and nothing is formatted",
+			settings:  standInFormatter + "[commit]\nplain = true\n",
+			prepare:   stageCorrection("unformatted\n"),
+			commit:    []string{"commit", "-m", "fix: the setting"},
+			output:    []string{mistakeWarning},
+			committed: map[string]string{"a.md": "unformatted\n", ".claude/cortex.toml": "[repo]\n"},
+			worktree:  map[string]string{"a.md": "unformatted\n"},
 		},
 		{
 			name:     "a mistake in the project's file on the default branch: commit.plain of the user's settings counts",
 			settings: "[commit]\nplain = true\n",
-			prepare:  corrects("sunny \u2014 warm\n"),
+			prepare:  stageCorrection("sunny \u2014 warm\n"),
 			commit:   []string{"commit", "-m", "fix: the setting"},
 			refused:  true,
-			output:   []string{warned, "error: a.md:1: U+2014"},
+			output:   []string{mistakeWarning, "error: a.md:1: U+2014"},
 		},
 		{
 			name: "an instruction file deleted, with the memory elsewhere",
@@ -338,13 +334,13 @@ func TestPreCommit(t *testing.T) {
 			repo := setup(t, c.settings)
 			folder := c.prepare(t, repo)
 			before := gittest.Run(t, folder, "git", "rev-parse", "HEAD")
-			text, ok := hooked(t, folder, c.commit...)
+			text, ok := gitWithHooks(t, folder, c.commit...)
 			if c.again {
 				if ok || gittest.Run(t, folder, "git", "rev-parse", "HEAD") != before {
 					t.Fatalf("the first try wasn't stopped:\n%s", text)
 				}
 				gittest.Contains(t, text, c.output...)
-				text, ok = hooked(t, folder, c.commit...)
+				text, ok = gitWithHooks(t, folder, c.commit...)
 			} else {
 				gittest.Contains(t, text, c.output...)
 			}
@@ -357,7 +353,7 @@ func TestPreCommit(t *testing.T) {
 				}
 				return
 			}
-			for path, want := range c.files {
+			for path, want := range c.committed {
 				if got := gittest.Run(t, folder, "git", "show", "HEAD:"+path); got+"\n" != want {
 					t.Errorf("HEAD:%s is %q, want %q", path, got, want)
 				}
@@ -367,7 +363,7 @@ func TestPreCommit(t *testing.T) {
 					t.Errorf("%s in the work tree is %q, want %q", path, got, want)
 				}
 			}
-			for path, want := range c.outside {
+			for path, want := range c.besideRepo {
 				if got, _ := os.ReadFile(filepath.Join(filepath.Dir(repo.Top), path)); string(got) != want {
 					t.Errorf("%s beside the repo is %q, want %q", path, got, want)
 				}
@@ -375,7 +371,7 @@ func TestPreCommit(t *testing.T) {
 			// the index equals the commit, apart from what was staged for later
 			diff := gittest.Run(t, folder, "git", "diff", "--cached", "--name-only")
 			wantDiff := ""
-			for path, want := range c.staged {
+			for path, want := range c.stagedLater {
 				wantDiff = path
 				if got := gittest.Run(t, folder, "git", "show", ":"+path); got+"\n" != want {
 					t.Errorf("the index has %s as %q, want %q", path, got, want)
@@ -398,7 +394,6 @@ func link(t *testing.T, target, path string) {
 	}
 }
 
-// memoryElsewhere sets memory.project to a folder outside the repo.
 func memoryElsewhere(t *testing.T) {
 	t.Helper()
 	gittest.UserSettings(t, "[memory]\nproject = \""+filepath.Join(t.TempDir(), "{repo}")+"\"\n")

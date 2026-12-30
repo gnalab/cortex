@@ -1,6 +1,4 @@
-// A change as the owner reads it: per file its name, +n -n and what else changed about the file, then its lines,
-// without git's header lines; a file that git calls binary is named, with what the caller says about it and the
-// command that shows it. https://git-scm.com/docs/diff-format
+// A change as the owner reads it, without git's header lines. https://git-scm.com/docs/diff-format
 package output
 
 import (
@@ -12,34 +10,25 @@ import (
 	"cortex/internal/git"
 )
 
-// changedFile is one file of a change, as read from git diff --patch.
 type changedFile struct {
 	name             string
 	notes, lines     []string
 	added, removed   int
 	oldMode, newMode string
-	// createdMode is the mode of a new file.
-	createdMode string
-	// created and binary say that the file is new, and that git calls its content binary.
-	created, binary bool
+	createdMode      string
+	created, binary  bool
 }
 
-// Binary says what there is to know of a file git calls binary, new if created, and the command that shows its
-// content; about is empty for a file the change deletes.
-type Binary func(path string, created bool) (about, command string)
+// about is empty for a file that the change deletes
+type DescribeBinary func(path string, created bool) (about, command string)
 
-// Changed is what Diff found about a file that the reader should be warned of.
 type Changed struct {
-	Path string
-	// Executable says that the file becomes executable: new with that mode, or changed to it.
-	Executable bool
-	// Hidden are the lines of the new file, counted from 1, that the change adds with characters shown as escapes.
-	Hidden []int
+	Path              string
+	BecomesExecutable bool
+	HiddenLines       []int
 }
 
-// Diff shows a change, the output of git diff --patch, file by file, each in a block of its own; binary describes
-// the files git calls binary. It returns each file of the change.
-func (p *Printer) Diff(patch string, binary Binary) []Changed {
+func (p *Printer) Diff(patch string, binary DescribeBinary) []Changed {
 	var changed []Changed
 	for _, file := range readDiff(patch) {
 		summary := fmt.Sprintf("%s  +%d -%d", file.name, file.added, file.removed)
@@ -60,11 +49,11 @@ func (p *Printer) Diff(patch string, binary Binary) []Changed {
 		if len(file.notes) > 0 {
 			summary += ", " + strings.Join(file.notes, ", ")
 		}
-		found := Changed{Path: file.name, Executable: file.createdMode == git.ExecutableMode ||
+		found := Changed{Path: file.name, BecomesExecutable: file.createdMode == git.ExecutableMode ||
 			file.newMode == git.ExecutableMode && file.oldMode != git.ExecutableMode}
 		p.indentedAfter(diff, true, 0, "", "", p.visible(summary), false)
 		if command != "" {
-			p.write(diff, false, p.typed(strings.Repeat(" ", lineIndent), command, faint))
+			p.write(diff, false, p.commandLines(strings.Repeat(" ", lineIndent), command, faint))
 		}
 		number := 0
 		for _, line := range file.lines {
@@ -77,7 +66,7 @@ func (p *Printer) Diff(patch string, binary Binary) []Changed {
 			case strings.HasPrefix(line, "+"):
 				code, marker, text = green, "+", line[1:]
 				if p.visible(text) != text {
-					found.Hidden = append(found.Hidden, number)
+					found.HiddenLines = append(found.HiddenLines, number)
 				}
 				number++
 			case strings.HasPrefix(line, "-"):
@@ -93,7 +82,7 @@ func (p *Printer) Diff(patch string, binary Binary) []Changed {
 	return changed
 }
 
-// newStart is the first line of the new file that a hunk's header @@ -<a>,<b> +<c>,<d> @@ names, or 0.
+// @@ -<a>,<b> +<c>,<d> @@ -> c
 func newStart(header string) int {
 	fields := strings.Fields(header)
 	if len(fields) < 3 {
@@ -156,8 +145,7 @@ func readDiff(patch string) []*changedFile {
 	return files
 }
 
-// headerName is the file's name from the rest of the line diff --git a/<name> b/<name>, where both names are the same,
-// each quoted if it has to be; a renamed or copied file's names come from their own lines.
+// a/<name> b/<name>, where both are the same: the names of a renamed or copied file come from lines of their own
 func headerName(rest string) string {
 	if name, _, quoted := unquoted(rest); quoted {
 		return strings.TrimPrefix(name, "a/")
@@ -168,7 +156,6 @@ func headerName(rest string) string {
 	return rest
 }
 
-// pathName is a path as git writes it on a line of its own, quoted if it has to be.
 func pathName(path string) string {
 	if name, rest, quoted := unquoted(path); quoted && rest == "" {
 		return name
@@ -176,12 +163,10 @@ func pathName(path string) string {
 	return path
 }
 
-// cEscapes are the characters after a backslash that git writes for a control character in a quoted name.
 var cEscapes = map[byte]byte{'a': '\a', 'b': '\b', 't': '\t', 'n': '\n', 'v': '\v', 'f': '\f', 'r': '\r', '"': '"',
 	'\\': '\\'}
 
-// unquoted reads a name that git quoted as C does, with a byte outside ASCII as three octal digits, and returns it,
-// what follows its closing quote, and whether text began with one.
+// git quotes a name as C does, with a byte outside ASCII as three octal digits:
 // https://git-scm.com/docs/git-config#Documentation/git-config.txt-corequotePath
 func unquoted(text string) (string, string, bool) {
 	if !strings.HasPrefix(text, `"`) {

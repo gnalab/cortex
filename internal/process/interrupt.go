@@ -1,5 +1,5 @@
-// What cortex does when SIGINT or SIGTERM interrupts it: it removes what it made for the time being, ends its output,
-// and ends as the signal would, so the shell sees the signal. https://www.cons.org/cracauer/sigint.html
+// What cortex does on SIGINT and SIGTERM: it cleans up and ends as the signal would, so that the shell sees the signal.
+// https://www.cons.org/cracauer/sigint.html
 package process
 
 import (
@@ -12,24 +12,18 @@ import (
 	"time"
 )
 
-// interruptWait is how long a program that a signal ended waits for cortex's own interrupt, which a terminal sends to
-// both at once.
+// a terminal sends the signal to cortex and its program at once, so cortex's own arrives within this time
 const interruptWait = time.Second
 
 var interrupts = struct {
 	sync.Mutex
-	// arrived is closed once a signal arrives.
-	arrived chan struct{}
-	signals chan os.Signal
-	// removals are what is temporary now, by the number Temporary gave it.
+	arrived  chan struct{}
+	signals  chan os.Signal
 	removals map[int]func()
 	next     int
-	// last ends the output, after the removals.
-	last func()
+	last     func()
 }{arrived: make(chan struct{})}
 
-// OnInterrupt sets what runs last when cortex is interrupted, after the removals, such as the end of the output's
-// line.
 func OnInterrupt(last func()) {
 	interrupts.Lock()
 	defer interrupts.Unlock()
@@ -37,8 +31,6 @@ func OnInterrupt(last func()) {
 	listen()
 }
 
-// Temporary registers the removal of something temporary, which runs if cortex is interrupted before done; done
-// runs it otherwise, once.
 func Temporary(remove func()) (done func()) {
 	interrupts.Lock()
 	defer interrupts.Unlock()
@@ -46,6 +38,7 @@ func Temporary(remove func()) (done func()) {
 	number := interrupts.next
 	interrupts.next++
 	interrupts.removals[number] = remove
+	// done removes it too, unless an interrupt already has
 	return func() {
 		interrupts.Lock()
 		defer interrupts.Unlock()
@@ -56,7 +49,7 @@ func Temporary(remove func()) (done func()) {
 	}
 }
 
-// listen starts waiting for a signal, once; the caller holds the lock.
+// the caller holds the lock
 func listen() {
 	if interrupts.signals != nil {
 		return
@@ -81,8 +74,6 @@ func listen() {
 	}()
 }
 
-// awaitInterrupt waits, after a program that SIGINT or SIGTERM ended, for the same signal to reach cortex, which then
-// ends; so nothing reads the program's end as its result. Without that signal it returns after interruptWait.
 func awaitInterrupt(err error) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
@@ -93,6 +84,7 @@ func awaitInterrupt(err error) {
 		return
 	}
 	select {
+	// the signal ends cortex, so nothing reads the end of the program as its result
 	case <-interrupts.arrived:
 		select {}
 	case <-time.After(interruptWait):

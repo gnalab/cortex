@@ -1,5 +1,4 @@
-// Package forge holds everything about forges: requests to their API, the Forgejo that takes the pull requests, and
-// GitHub, where pull requests of others come from.
+// Package forge talks to the Forgejo that takes the pull requests, and to GitHub, where others open theirs.
 package forge
 
 import (
@@ -12,22 +11,18 @@ import (
 	"time"
 )
 
-// WorkflowFolders hold what the forges run on the owner's runners: GitHub's, and Forgejo's.
 var WorkflowFolders = []string{".github/workflows/", ".forgejo/workflows/"}
 
-// requestTimeout is how long one request may take.
 const requestTimeout = 30 * time.Second
 
-// userAgent names cortex, which GitHub requires of every request.
+// GitHub requires one of every request
 const userAgent = "cortex"
 
-// client is the address of an API and the headers every request to it carries.
 type client struct {
 	base    string
 	headers map[string]string
 }
 
-// StatusError is an answer of the API other than a success.
 type StatusError struct {
 	Method, Path string
 	Status       int
@@ -42,7 +37,6 @@ func (e *StatusError) Error() string {
 	return text
 }
 
-// request sends body as JSON, if there is one, and reads the answer into into, if it is set.
 func request(c client, method, path string, body, into any) error {
 	var content io.Reader
 	if body != nil {

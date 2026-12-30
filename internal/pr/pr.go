@@ -1,5 +1,4 @@
-// Package pr is cortex pr: a branch into the remote's default branch as a pull request, up to date, checked and
-// pushed.
+// Package pr is cortex pr: it brings a branch into the remote's default branch as a pull request.
 package pr
 
 import (
@@ -15,7 +14,6 @@ import (
 	"cortex/internal/way"
 )
 
-// The command's name, which its last step has too, and those of the steps before and after the checks.
 const (
 	Name       = "pr"
 	rebaseStep = "rebase"
@@ -35,7 +33,6 @@ Brings a branch up to date, runs the checks, pushes it, and opens or updates its
   --yes           doesn't ask; not with a number
   --dry-run       lists the git commands, changes nothing`
 
-// Run is cortex pr in the current repo.
 func Run(p *output.Printer, arguments []string) int {
 	options := flag.NewFlagSet(Name, flag.ContinueOnError)
 	file := ""
@@ -91,36 +88,28 @@ func Run(p *output.Printer, arguments []string) int {
 type proposing struct {
 	*way.Way
 	yes, dryRun bool
-	// session tells whether cortex runs in a session, which has a key of its own, signs nothing and is asked nothing.
-	session bool
-	// signs tells whether git is set to sign commits.
-	signs bool
-	// from is the repo with the target branch, and to the one the branch is pushed into.
-	from, to place
-	// forgejo takes the pull request; without one, noForge says why.
-	forgejo *forge.Forgejo
-	noForge string
-	// target is the remote's default branch, and onto its commit.
-	target, onto string
-	// mistake is what is wrong with the project's file there, if anything is; its settings don't count then.
+	// a session has a key of its own, signs nothing and is asked nothing
+	session                bool
+	signs                  bool
+	targetPlace, pushPlace place
+	// nil without one, and noForge says why
+	forgejo              *forge.Forgejo
+	noForge              string
+	target, targetCommit string
+	// in the project's file on the target branch; its settings don't count then
 	mistake *settings.Error
 }
 
-// sending is a branch on its way out.
 type sending struct {
 	branch string
-	// local is the commit the local branch has, there the one it has where it goes, each empty without one; commit is
-	// the one that goes out. A pull request of someone else has no local branch, and theirs is its last commit.
-	local, there, commit, theirs string
-	// asIs tells whether the branch has a merge commit. A rebase or a new signature would give the commits it brought new
-	// hashes, or lose what was changed in it, so such a branch goes out as it is and replaces nothing.
-	asIs bool
-	// open is its pull request, if one is open.
+	// each empty without one; theirs is the last commit of someone else's pull request
+	local, remoteCommit, outgoing, theirs string
+	// it has a merge commit: a rebase or a new signature would give what that brought new hashes, or lose changes in it
+	asIs  bool
 	open  *forge.Pull
 	words message
 }
 
-// branch brings a branch up to date, checks it, pushes it and opens or updates its pull request.
 func (m *proposing) branch(name, file string) error {
 	if name == "" {
 		var err error
@@ -145,18 +134,18 @@ func (m *proposing) branch(name, file string) error {
 	if name == m.target {
 		return output.UsageError(name+" can't go into itself", usage)
 	}
-	commits, err := m.count(name, tip)
+	commits, err := m.countNew(name, tip)
 	if err != nil {
 		return err
 	}
 	s := &sending{branch: name, local: tip}
-	if s.asIs, err = m.merges(tip); err != nil {
+	if s.asIs, err = m.hasMerge(tip); err != nil {
 		return err
 	}
-	if err := m.find(s); err != nil {
+	if err := m.findAtPushPlace(s); err != nil {
 		return err
 	}
-	if err := m.wasHere(s); err != nil {
+	if err := m.losesNothing(s); err != nil {
 		return err
 	}
 	repo, err := m.Repo.Name()
@@ -169,28 +158,28 @@ func (m *proposing) branch(name, file string) error {
 		return err
 	}
 	defer remove()
-	if s.commit, err = m.rebased(at, s); err != nil {
+	if s.outgoing, err = m.rebased(at, s); err != nil {
 		return err
 	}
-	if _, err := m.count(name, s.commit); err != nil {
+	if _, err := m.countNew(name, s.outgoing); err != nil {
 		return err
 	}
-	if err := m.project(m.Repo, s.commit, name); err != nil {
+	if err := m.checkProjectFile(m.Repo, s.outgoing, name); err != nil {
 		return err
 	}
 	// before the checks, so that nobody waits for them in vain
-	moves := s.commit != tip
+	moves := s.outgoing != tip
 	if !moves && m.signs && !s.asIs {
-		if moves, err = m.unsigned(tip); err != nil {
+		if moves, err = m.hasUnsigned(tip); err != nil {
 			return err
 		}
 	}
 	if moves {
-		if _, err := m.Following(name, tip, s.commit); err != nil {
+		if _, err := m.Following(name, tip, s.outgoing); err != nil {
 			return err
 		}
 	}
-	if !m.Check(at, m.onto) {
+	if !m.Check(at, m.targetCommit) {
 		return nil
 	}
 	switch {
@@ -199,25 +188,24 @@ func (m *proposing) branch(name, file string) error {
 	case s.open != nil:
 		s.words = openMessage(s.open)
 	default:
-		if s.words, err = m.firstMessage(s.commit); err != nil {
+		if s.words, err = m.firstMessage(s.outgoing); err != nil {
 			return err
 		}
 	}
 	return m.propose(s)
 }
 
-// propose signs the branch unless it has a merge, shows what goes out, asks, and sends it.
 func (m *proposing) propose(s *sending) error {
-	unsigned, err := m.unsigned(s.commit)
+	unsigned, err := m.hasUnsigned(s.outgoing)
 	if err != nil {
 		return err
 	}
-	checked, signs := s.commit, m.signs && unsigned && !s.asIs
+	checked, signs := s.outgoing, m.signs && unsigned && !s.asIs
 	var failed error
 	if signs && !m.dryRun {
 		var signed string
-		if signed, failed = m.sign(checked); failed == nil {
-			s.commit = signed
+		if signed, failed = m.signCommits(checked); failed == nil {
+			s.outgoing = signed
 		}
 	}
 	if m.nothingNew(s) && !(signs && m.dryRun) {
@@ -230,7 +218,7 @@ func (m *proposing) propose(s *sending) error {
 		if m.forgejo != nil {
 			m.showWords(s.words)
 		}
-		stat, err := m.Repo.Stat(m.onto, checked)
+		stat, err := m.Repo.Stat(m.targetCommit, checked)
 		if err != nil {
 			return err
 		}
@@ -238,7 +226,7 @@ func (m *proposing) propose(s *sending) error {
 			m.P.Line(stat)
 		}
 	}
-	if err := m.widening(m.Repo, m.onto, checked); err != nil {
+	if err := m.showWidening(m.Repo, m.targetCommit, checked); err != nil {
 		return err
 	}
 	if failed != nil {
@@ -246,14 +234,14 @@ func (m *proposing) propose(s *sending) error {
 	}
 	var commands []string
 	if m.dryRun {
-		m.noRequest()
+		m.skipsRequest()
 		if checked != s.local || signs {
-			commands = append(commands, m.anewShown(signs, s.branch))
+			commands = append(commands, m.rebaseShown(signs, s.branch))
 		}
-		if checked != s.there || signs {
+		if checked != s.remoteCommit || signs {
 			commands = append(commands, m.pushShown(s))
 		}
-		commands = append(commands, m.request(s)...)
+		commands = append(commands, m.requestShown(s)...)
 	}
 	if !m.Confirm(capitalized(m.action(s)), commands, m.yes || m.session, m.dryRun) {
 		return nil
@@ -261,16 +249,13 @@ func (m *proposing) propose(s *sending) error {
 	return m.send(s)
 }
 
-// showWords shows the title and the text of a pull request.
 func (m *proposing) showWords(words message) {
 	for _, line := range words.lines() {
 		m.P.Line(line)
 	}
 }
 
-// project makes sure that the project's file has no mistake as it goes out, at a revision of repo that an error calls
-// name, unless the target branch has the same one. If only the target branch has one, that is a warning.
-func (m *proposing) project(repo *git.Repo, revision, name string) error {
+func (m *proposing) checkProjectFile(repo *git.Repo, revision, name string) error {
 	file, err := settings.ProjectFile(m.Memory, m.Repo)
 	if err != nil {
 		return err
@@ -281,6 +266,7 @@ func (m *proposing) project(repo *git.Repo, revision, name string) error {
 	}
 	if err := settings.CheckProject(repo, file, revision, name); err != nil {
 		var mistake *settings.Error
+		// the target branch has the same one, so the error names that place
 		if m.mistake != nil && errors.As(err, &mistake) && mistake.Line == m.mistake.Line && mistake.Text == m.mistake.Text {
 			return m.mistake
 		}
@@ -292,9 +278,7 @@ func (m *proposing) project(repo *git.Repo, revision, name string) error {
 	return nil
 }
 
-// widening shows what the change from..to in repo, which holds the objects of the repo merged into, does to the
-// project's file.
-func (m *proposing) widening(repo *git.Repo, from, to string) error {
+func (m *proposing) showWidening(repo *git.Repo, from, to string) error {
 	file, err := settings.ProjectFile(m.Memory, m.Repo)
 	if err != nil {
 		return err

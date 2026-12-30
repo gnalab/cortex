@@ -22,8 +22,7 @@ func isPlain(character rune) bool {
 		unicode.Is(unicode.Sc, character)
 }
 
-// special returns a description of the first character in line that isn't plain, or "".
-func special(line string) string {
+func specialCharacter(line string) string {
 	for _, character := range line {
 		if !isPlain(character) {
 			return fmt.Sprintf("%U %q is a special character", character, string(character))

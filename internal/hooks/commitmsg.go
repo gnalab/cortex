@@ -16,8 +16,7 @@ import (
 const subjectLength = 72
 
 var (
-	form = regexp.MustCompile(`^[a-z]+(\([^()\s]+\))?!?: \S`)
-	// the messages git writes itself for a merge, a revert, a reapply and the three kinds of autosquash
+	form    = regexp.MustCompile(`^[a-z]+(\([^()\s]+\))?!?: \S`)
 	gitsOwn = []string{"Merge ", "Revert \"", "Reapply \"", "fixup! ", "squash! ", "amend! "}
 )
 
@@ -44,7 +43,7 @@ func commitMessage(p *output.Printer, file string) int {
 	return p.Code()
 }
 
-// MessageProblems are what makes a message, as git stores it, fail commit.form and commit.plain.
+// lines are the message as git stores it
 func MessageProblems(found settings.Settings, lines []string) []error {
 	var problems []error
 	subject := ""
@@ -61,7 +60,7 @@ func MessageProblems(found settings.Settings, lines []string) []error {
 	}
 	if found.Commit.Plain {
 		for number, line := range lines {
-			if problem := special(line); problem != "" {
+			if problem := specialCharacter(line); problem != "" {
 				problems = append(problems, fmt.Errorf("the message, line %d: %s", number+1, problem))
 				break
 			}
@@ -79,16 +78,15 @@ func isGitsOwn(subject string) bool {
 	return false
 }
 
-// Scissors is the line that git cuts a message at, below the text, after what starts a comment.
+// git cuts a message at this line, which begins with the comment string
 const Scissors = " ------------------------ >8 ------------------------"
 
-// stored returns the message as git stores it: cut at the scissors line that -v adds, without comment lines and leading
-// blank lines.
 func stored(message, comment string) []string {
 	scissors := comment + Scissors
 	var lines []string
 	for line := range strings.Lines(message) {
 		line = strings.TrimSuffix(line, "\n")
+		// commit -v adds it, and the diff below it
 		if line == scissors {
 			break
 		}
@@ -100,9 +98,9 @@ func stored(message, comment string) []string {
 	return lines
 }
 
-// commentString is what starts a comment line in a message; "auto" picks one per message, and starts out as #.
 func commentString(repo *git.Repo) string {
 	for _, name := range []string{"core.commentString", "core.commentChar"} {
+		// "auto" picks one per message, and starts out as #
 		if value, err := repo.Git("config", "--get", name); err == nil && value != "" && value != "auto" {
 			return value
 		}

@@ -18,7 +18,6 @@ import (
 	"cortex/internal/settings"
 )
 
-// The command's name, and those of its steps, as its rows name them.
 const (
 	Name     = "check"
 	Step     = "checks"
@@ -32,7 +31,6 @@ const help = "usage: " + usage + `
 Runs the repo's checks and searches the unpushed commits for keys.
 Ends with 1 if a check fails or a key is found.`
 
-// Run is cortex check in the current repo.
 func Run(p *output.Printer, arguments []string) int {
 	rest, helped, err := p.Parse(flag.NewFlagSet(Name, flag.ContinueOnError), arguments, help)
 	if helped {
@@ -57,24 +55,23 @@ func Run(p *output.Printer, arguments []string) int {
 		return p.Code()
 	}
 	if memory.Repo == nil {
-		p.Warning(p.Paths(memory.Folder) + " is not a git repository, so its " + settings.FileName + " isn't read")
+		p.Warning(p.HomeAsTilde(memory.Folder) + " is not a git repository, so its " + settings.FileName + " isn't read")
 	}
-	Command(p, repo, found.Repo.Check)
+	RunCommand(p, repo, found.Repo.Check)
 	if keys := scan(p, repo); len(keys) > 0 {
-		if command := rewrite(repo, keys); command != "" {
+		if command := rewriteCommand(repo, keys); command != "" {
 			p.Hint(command)
 		}
 	}
 	return p.Code()
 }
 
-// head is the first line: the repo and its branch.
 func head(p *output.Printer, repo *git.Repo) error {
 	name, err := repo.Name()
 	if err != nil {
 		return err
 	}
-	branch, err := repo.Branch()
+	branch, err := repo.BranchOrCommit()
 	if err != nil {
 		return err
 	}
@@ -82,10 +79,7 @@ func head(p *output.Printer, repo *git.Repo) error {
 	return nil
 }
 
-// Command runs the repo's check and shows the result: the checks that pass are counted where the output is Nix's,
-// and each failed one is named below the row with its reasons; another command's output follows its row as it is,
-// also when it passes, so a check can name what is due. It returns whether nothing failed.
-func Command(p *output.Printer, repo *git.Repo, command string) bool {
+func RunCommand(p *output.Printer, repo *git.Repo, command string) bool {
 	if settings.WithoutFlake(command, repo.Top) {
 		p.Skipped(Step, "no "+settings.FlakeFile)
 		return true
@@ -109,11 +103,12 @@ func Command(p *output.Printer, repo *git.Repo, command string) bool {
 	}
 	switch {
 	case code != 0 && len(failing) == 0:
-		step.Failed(fmt.Sprintf("%s exited with %d", p.Paths(command), code))
+		step.Failed(fmt.Sprintf("%s exited with %d", p.HomeAsTilde(command), code))
 		p.Raw(text)
 		return false
+	// also shown when it passes, so that a check can name what is due
 	case !isNix:
-		step.Ok(p.Paths(command))
+		step.Ok(p.HomeAsTilde(command))
 		p.Raw(text)
 		return true
 	case len(failing) == 0:
@@ -130,7 +125,6 @@ func Command(p *output.Printer, repo *git.Repo, command string) bool {
 	return false
 }
 
-// key is a key gitleaks found, with the commit and the file it is in.
 type key struct {
 	Commit    string
 	File      string
@@ -138,16 +132,14 @@ type key struct {
 	RuleID    string
 }
 
-// unpushed are the commits that aren't on a remote yet, as revisions for git.
 var unpushed = []string{"HEAD", "--not", "--remotes", "--"}
 
-// scan looks for keys in the commits that aren't on a remote yet, also in files a later commit deleted, and returns them.
 func scan(p *output.Printer, repo *git.Repo) []key {
 	if !repo.Exists("HEAD") {
 		p.Skipped(keysStep, "no commits yet")
 		return nil
 	}
-	keys, err := gitleaks(repo)
+	keys, err := leakedKeys(repo)
 	if len(keys) == 0 && err != nil {
 		p.Failed(keysStep, "scan failed", output.Lines(err.Error())...)
 		return nil
@@ -164,10 +156,9 @@ func scan(p *output.Printer, repo *git.Repo) []key {
 	return keys
 }
 
-// gitleaks returns the keys in the unpushed commits, and an error if it may have missed some, since it didn't read every
-// commit. It reads them apart from the settings and attributes of the user and the repo, which can hide a part.
-func gitleaks(repo *git.Repo) ([]key, error) {
-	if repo.Partial() {
+// with an error, the keys found until then come along
+func leakedKeys(repo *git.Repo) ([]key, error) {
+	if repo.IsPartialClone() {
 		// a git dir apart knows no remote, so the repo fetches what the search needs
 		logs, err := logOptions(repo)
 		if err != nil {
@@ -180,6 +171,7 @@ func gitleaks(repo *git.Repo) ([]key, error) {
 			}
 		}
 	}
+	// settings and attributes of the user and the repo can hide a part
 	apart, err := repo.ApartWithRefs()
 	if err != nil {
 		return nil, err
@@ -192,7 +184,7 @@ func gitleaks(repo *git.Repo) ([]key, error) {
 	var keys []key
 	named := map[key]bool{}
 	for i, options := range logs {
-		found, err := read(apart, repo.Top, options)
+		found, err := runGitleaks(apart, repo.Top, options)
 		for _, key := range found {
 			// the diff of a merge against another parent gives the same row again
 			if i == 0 || !named[key] {
@@ -207,15 +199,13 @@ func gitleaks(repo *git.Repo) ([]key, error) {
 	return keys, nil
 }
 
-// logOptions are the options of each git log that has to be read: one for all unpushed commits but the merges, then
-// those for the merges that bring something themselves, against every parent. Such a merge differs from the one git
-// makes by itself, or has more than two parents, which git can't compare like that.
 func logOptions(repo *git.Repo) ([][]string, error) {
 	list, err := repo.Git(append([]string{"log", "--min-parents=2", "--remerge-diff", "--raw", "--format=%x00%H %P"},
 		unpushed...)...)
 	var merges []string
-	for _, merge := range git.Split(list) {
+	for _, merge := range git.SplitAtNUL(list) {
 		commits, _, _ := strings.Cut(merge, "\n")
+		// changed by hand, or with more than two parents, which git can't compare with a merge of its own
 		if hashes := strings.Fields(commits); len(hashes) > 3 || strings.Contains(merge, "\n:") {
 			merges = append(merges, hashes[0])
 		}
@@ -228,13 +218,12 @@ func logOptions(repo *git.Repo) ([][]string, error) {
 	return logs, err
 }
 
-// unread finds what in gitleaks' log says that it didn't read everything: an error, or that its git log failed. After an
-// error of git's it stops reading, and exits with 0 all the same; that git log failed it only says at the level debug.
+// After an error of git's, gitleaks stops reading and exits with 0 all the same. That git log failed, it only says at
+// the level debug.
 // https://github.com/gitleaks/gitleaks/blob/v8.30.1/sources/git.go
 var unread = regexp.MustCompile(`(?m)^\S+ (?:(?:ERR|FTL) (.+)|DBG command aborted error="?([^"\n]*).*)$`)
 
-// read runs gitleaks on what git log shows with the options, with gitleaks' own settings from the folder.
-func read(apart *git.Apart, folder string, options []string) ([]key, error) {
+func runGitleaks(apart *git.Apart, folder string, options []string) ([]key, error) {
 	report := filepath.Join(apart.Top, "keys.json")
 	command := []string{"gitleaks", "git", "--no-banner", "--redact", "--log-level", "debug",
 		"--log-opts", strings.Join(options, " "),
@@ -242,8 +231,9 @@ func read(apart *git.Apart, folder string, options []string) ([]key, error) {
 	for i, word := range command {
 		command[i] = process.Quote(word)
 	}
-	// it knows git's warnings that end nothing only in English
+	// gitleaks knows git's warnings that end nothing only in English
 	env := process.Set(process.Set(apart.Env(), "NO_COLOR", "1"), "LC_ALL", "C")
+	// gitleaks takes its own settings from the folder it runs in
 	log, code, err := process.Command{Dir: folder, Env: env}.Shell(strings.Join(command, " "))
 	if err != nil {
 		return nil, err
@@ -267,9 +257,7 @@ func read(apart *git.Apart, folder string, options []string) ([]key, error) {
 	return keys, err
 }
 
-// rewrite is the command that takes keys out of the unpushed commits, from the earliest that holds one; empty if none
-// of them holds one, as when they were pushed during the search. The rows of the keys name their commits.
-func rewrite(repo *git.Repo, keys []key) string {
+func rewriteCommand(repo *git.Repo, keys []key) string {
 	apart, err := repo.ApartWithRefs()
 	if err != nil {
 		return ""
@@ -287,5 +275,6 @@ func rewrite(repo *git.Repo, keys []key) string {
 		}
 		return "git rebase -i " + from
 	}
+	// no unpushed commit holds one any more, as after a push during the search
 	return ""
 }

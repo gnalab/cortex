@@ -1,5 +1,4 @@
-// Test of cortex pr with a branch: from a local repo to the stand-in for the Forgejo, as the owner over SSH and in a
-// session over HTTPS.
+// Test of cortex pr with a branch, as the owner over SSH and in a session over HTTPS.
 package pr_test
 
 import (
@@ -19,29 +18,23 @@ import (
 )
 
 const (
-	branch   = gittest.Branch
-	forecast = "one\ntwo\nthree\n"
-	// checkRuns is a repo.check that tells whether it ran.
+	branch    = gittest.Branch
+	forecast  = "one\ntwo\nthree\n"
 	checkRuns = `check = 'touch "$RAN"'`
 	usage     = "usage: cortex pr [<branch> | <pull request number>] [<options>]\n"
 )
 
-// scene is the repo weather with origin on the stand-in for the Forgejo.
 type scene struct {
 	t       *testing.T
 	repo    *gittest.Repo
 	remote  string
 	forgejo *forgetest.Forgejo
 	github  *forgetest.GitHub
-	// fork is the builder's, in a session.
-	fork string
-	// ran is a file that the check checkRuns makes.
-	ran string
-	// config is the user's settings file by its tables.
-	config map[string]string
+	fork    string
+	ran     string
+	config  map[string]string
 }
 
-// newScene is the scene of the owner, whose git reaches origin over SSH.
 func newScene(t *testing.T) *scene {
 	t.Helper()
 	gittest.Isolate(t)
@@ -52,13 +45,12 @@ func newScene(t *testing.T) *scene {
 	repo.Git("remote", "set-url", "origin", s.forgejo.SSH())
 	s.config = map[string]string{"repo": `check = "true"`,
 		"forge": fmt.Sprintf("url = %q\ntoken_file = %q", s.forgejo.URL, s.forgejo.TokenFile)}
-	s.set("repo", `check = "true"`)
+	s.setTable("repo", `check = "true"`)
 	t.Chdir(repo.Top)
 	return s
 }
 
-// set writes the user's settings with another content for one table.
-func (s *scene) set(table, content string) {
+func (s *scene) setTable(table, content string) {
 	s.t.Helper()
 	s.config[table] = content
 	text := ""
@@ -68,8 +60,7 @@ func (s *scene) set(table, content string) {
 	gittest.UserSettings(s.t, text)
 }
 
-// session makes the scene that of a session, whose account has a fork and may only read the repo; SSH fails there.
-func (s *scene) session() {
+func (s *scene) enterSession() {
 	s.t.Helper()
 	fork, token := s.forgejo.Fork("builder")
 	s.fork = fork
@@ -77,11 +68,11 @@ func (s *scene) session() {
 	s.t.Setenv("GIT_SSH_COMMAND", "false")
 	// a helper that writes down every key it hears of
 	s.repo.Git("config", "--global", "credential.helper", "store")
-	s.set("forge", fmt.Sprintf("url = %q", s.forgejo.URL))
-	s.set("session", fmt.Sprintf("token_file = %q\nfork = true", token))
+	s.setTable("forge", fmt.Sprintf("url = %q", s.forgejo.URL))
+	s.setTable("session", fmt.Sprintf("token_file = %q\nfork = true", token))
 }
 
-// signing has git sign with a stand-in for gpg, which fails where the file it returns exists.
+// signing fails where the returned file exists
 func (s *scene) signing() string {
 	s.t.Helper()
 	program, broken := filepath.Join(os.Getenv("HOME"), "gpg"), filepath.Join(os.Getenv("HOME"), "broken")
@@ -96,7 +87,6 @@ func (s *scene) signing() string {
 	return broken
 }
 
-// hook sets a hook of the repo to a command line.
 func (s *scene) hook(name, command string) {
 	s.t.Helper()
 	path := filepath.Join(s.repo.Top, ".git", "hooks", name)
@@ -106,21 +96,18 @@ func (s *scene) hook(name, command string) {
 	}
 }
 
-// onBranch makes the branch from main and commits to it.
-func (s *scene) onBranch() {
+func (s *scene) startBranch() {
 	s.t.Helper()
-	s.repo.OnBranch("main")
+	s.repo.StartBranch("main")
 	s.repo.Commit("feat(view): show five days\n\n- A forecast for five days.", map[string]string{"forecast.txt": "one\nTWO\nthree\n"})
 	s.repo.Commit("test(view): five days", map[string]string{"view-test.txt": "five\n"})
 }
 
-// onMain commits files on origin's main, as a merge would.
-func (s *scene) onMain(message string, files map[string]string) {
+func (s *scene) commitOnRemote(message string, files map[string]string) {
 	s.t.Helper()
-	s.repo.OnMain(s.remote, message, files)
+	s.repo.CommitOnRemote(s.remote, message, files)
 }
 
-// state is everything that must stay as it is until the owner says yes.
 func (s *scene) state() string {
 	s.t.Helper()
 	state := []string{s.repo.State(s.remote), fmt.Sprint(s.forgejo.WriteCount()),
@@ -131,7 +118,6 @@ func (s *scene) state() string {
 	return strings.Join(state, "\n")
 }
 
-// run runs cortex pr with the answers given. Nothing it prints or leaves holds a token.
 func (s *scene) run(answer string, arguments ...string) (string, int) {
 	s.t.Helper()
 	text, code := gittest.Answer(pr.Run, strings.NewReader(answer), arguments...)
@@ -139,10 +125,9 @@ func (s *scene) run(answer string, arguments ...string) (string, int) {
 	return text, code
 }
 
-// noToken says that neither the text nor a file of the repo, the home folder or the forge's repos holds a token.
 func (s *scene) noToken(text string) {
 	s.t.Helper()
-	if strings.Contains(text, forgetest.Token) {
+	if strings.Contains(text, forgetest.TokenPrefix) {
 		s.t.Errorf("a token is printed:\n%s", text)
 	}
 	for _, folder := range []string{s.repo.Top, os.Getenv("HOME"), s.remote, s.fork} {
@@ -150,7 +135,7 @@ func (s *scene) noToken(text string) {
 			continue
 		}
 		filepath.WalkDir(folder, func(path string, entry os.DirEntry, _ error) error {
-			if content, _ := os.ReadFile(path); strings.Contains(string(content), forgetest.Token) {
+			if content, _ := os.ReadFile(path); strings.Contains(string(content), forgetest.TokenPrefix) {
 				s.t.Errorf("a token is in %s", path)
 			}
 			return nil
@@ -158,7 +143,6 @@ func (s *scene) noToken(text string) {
 	}
 }
 
-// succeeds runs cortex pr, which has to end with 0 and print the parts.
 func (s *scene) succeeds(answer string, arguments []string, parts ...string) string {
 	s.t.Helper()
 	text, code := s.run(answer, arguments...)
@@ -169,8 +153,7 @@ func (s *scene) succeeds(answer string, arguments []string, parts ...string) str
 	return text
 }
 
-// refuses runs cortex pr, which has to end with the code, print the parts and change nothing.
-func (s *scene) refuses(want int, answer string, arguments []string, parts ...string) string {
+func (s *scene) changesNothing(want int, answer string, arguments []string, parts ...string) string {
 	s.t.Helper()
 	before := s.state()
 	text, code := s.run(answer, arguments...)
@@ -184,7 +167,6 @@ func (s *scene) refuses(want int, answer string, arguments []string, parts ...st
 	return text
 }
 
-// lacks fails the test for each part that text has.
 func (s *scene) lacks(text string, parts ...string) {
 	s.t.Helper()
 	for _, part := range parts {
@@ -194,8 +176,6 @@ func (s *scene) lacks(text string, parts ...string) {
 	}
 }
 
-// proposed says that the pull request has the title and the text, comes from the branch of the repo at path, and that
-// the branch is the local one, checked out without a change.
 func (s *scene) proposed(number int, path, name, title, text string) {
 	s.t.Helper()
 	there, here := gittest.Run(s.t, path, "git", "rev-parse", "refs/heads/"+name), s.repo.Git("rev-parse", name)
@@ -208,7 +188,6 @@ func (s *scene) proposed(number int, path, name, title, text string) {
 	}
 }
 
-// opened says that the pull request is open, from the branch, with the title and the text.
 func (s *scene) opened(number int, name, title, text string) {
 	s.t.Helper()
 	pull := s.forgejo.Pull(number)
@@ -236,8 +215,8 @@ func TestPr(t *testing.T) {
 		{
 			name: "opened, run again, updated, and only its words updated",
 			run: func(s *scene) {
-				s.set("repo", checkRuns)
-				s.onBranch()
+				s.setTable("repo", checkRuns)
+				s.startBranch()
 				s.succeeds("y\n", nil, "weather  "+branch+" -> main, 2 commits\n\nok      checks   touch \"$RAN\"\n\n  feat(view): show five days\n  - A forecast for five days.\n  2 files changed, 2 insertions, 1 deletion\n\n"+
 					"Open a pull request into main? [y/N] ",
 					"ok      push     "+branch+", not signed\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
@@ -246,7 +225,7 @@ func TestPr(t *testing.T) {
 					s.t.Errorf("the checks didn't run")
 				}
 
-				unchanged := s.refuses(0, "", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1, unchanged\n")
+				unchanged := s.changesNothing(0, "", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1, unchanged\n")
 				s.lacks(unchanged, "[y/N]")
 
 				s.repo.Commit("fix(view): the width", map[string]string{"view.txt": "wide\n"})
@@ -264,16 +243,16 @@ func TestPr(t *testing.T) {
 		{
 			name: "behind main and signed: a no, no terminal and a dry run leave everything as it was, a yes moves the branch and its files",
 			run: func(s *scene) {
-				s.onBranch()
+				s.startBranch()
 				s.signing()
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				s.repo.Write(map[string]string{"note.txt": "not committed\n"})
-				asked := s.refuses(1, "n\n", nil, "ok      rebase   onto origin/main\n", "Open a pull request into main? [y/N] Aborted.\n")
+				asked := s.changesNothing(1, "n\n", nil, "ok      rebase   onto origin/main\n", "Open a pull request into main? [y/N] Aborted.\n")
 				s.lacks(asked, "README.md", "warning")
 				if objects := s.repo.Git("fsck", "--unreachable", "--no-reflogs"); !strings.Contains(objects, "unreachable commit") {
 					s.t.Errorf("it asked before it signed:\n%s", objects)
 				}
-				s.refuses(0, "", []string{"--dry-run"}, "  2 files changed, 2 insertions, 1 deletion\n\n"+
+				s.changesNothing(0, "", []string{"--dry-run"}, "  2 files changed, 2 insertions, 1 deletion\n\n"+
 					"  git rebase --force-rebase -S origin/main "+branch+"\n  git push origin "+branch+"\n  then a pull request into main\n")
 				if err := os.Remove("note.txt"); err != nil {
 					s.t.Fatal(err)
@@ -289,8 +268,8 @@ func TestPr(t *testing.T) {
 
 				// main moves on again, so the branch on the forge is replaced
 				was := s.repo.Git("rev-parse", "--short=7", branch)
-				s.onMain("docs: by the minute", map[string]string{"README.md": "weather, by the minute\n"})
-				s.refuses(0, "", []string{"--dry-run"}, "  git push --force-with-lease="+branch+":"+was+" origin "+branch+
+				s.commitOnRemote("docs: by the minute", map[string]string{"README.md": "weather, by the minute\n"})
+				s.changesNothing(0, "", []string{"--dry-run"}, "  git push --force-with-lease="+branch+":"+was+" origin "+branch+
 					"\n  then pull request #1 updated\n")
 				s.succeeds("", []string{"--yes"}, "/pulls/1, updated\n")
 				s.proposed(1, s.remote, branch, title, body)
@@ -321,7 +300,7 @@ func TestPr(t *testing.T) {
 		{
 			name: "what fails after the push: the forge refuses the pull request, or git refuses to move the branch, whose files go back",
 			run: func(s *scene) {
-				s.onBranch()
+				s.startBranch()
 				s.forgejo.OpenFails = true
 				text, code := s.run("", "--yes")
 				gittest.Contains(s.t, text, "ok      push     "+branch+", not signed\n\nerror: POST /repos/owner/weather/pulls returned 422: not this one\n")
@@ -331,12 +310,12 @@ func TestPr(t *testing.T) {
 				s.forgejo.OpenFails = false
 				s.succeeds("y\n", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
 
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				s.hook("reference-transaction", "! grep -q refs/heads/"+branch)
-				files := s.repo.Files()
+				files := s.repo.CheckoutState()
 				text, code = s.run("", "--yes")
 				gittest.Contains(s.t, text, "error: git update-ref refs/heads/"+branch+" ")
-				if after := s.repo.Files(); code != 1 || after != files {
+				if after := s.repo.CheckoutState(); code != 1 || after != files {
 					s.t.Errorf("exit %d, or the files are\n%s\nand were\n%s\n%s", code, after, files, text)
 				}
 			},
@@ -344,10 +323,10 @@ func TestPr(t *testing.T) {
 		{
 			name: "signing that fails is shown before the question, and the commits go out unsigned",
 			run: func(s *scene) {
-				s.onBranch()
+				s.startBranch()
 				gittest.Write(s.t, s.signing(), "")
 				const warned = "1 deletion\n\nwarning: signing failed, the commits go out unsigned\n"
-				s.refuses(1, "n\n", nil, warned, "\n  no such key\n", "Aborted.\n")
+				s.changesNothing(1, "n\n", nil, warned, "\n  no such key\n", "Aborted.\n")
 				s.succeeds("y\n", nil, warned, "ok      push     "+branch+", not signed\n")
 				s.proposed(1, s.remote, branch, title, body)
 			},
@@ -355,33 +334,33 @@ func TestPr(t *testing.T) {
 		{
 			name: "a conflict",
 			run: func(s *scene) {
-				s.onBranch()
-				s.onMain("feat: another two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
+				s.startBranch()
+				s.commitOnRemote("feat: another two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
 				const conflict = "error: " + branch + " conflicts with main in forecast.txt\nhint:  git rebase origin/main"
-				s.refuses(1, "", []string{"--yes"}, conflict+"\n")
+				s.changesNothing(1, "", []string{"--yes"}, conflict+"\n")
 				s.repo.Git("switch", "--quiet", "main")
-				s.refuses(1, "", []string{branch, "--yes"}, conflict+" "+branch+"\n")
+				s.changesNothing(1, "", []string{branch, "--yes"}, conflict+" "+branch+"\n")
 			},
 		},
 		{
 			name: "a branch with a merge goes out as it is, and replaces nothing on the forge",
 			run: func(s *scene) {
 				theirs := s.repo.CommitOn("main", "feat: theirs", map[string]string{"theirs.txt": "theirs\n"}, gittest.Contributor)
-				s.repo.OnBranch("main")
+				s.repo.StartBranch("main")
 				s.repo.Commit("feat(view): show five days", map[string]string{"view.txt": "five\n"})
 				s.repo.Git("merge", "--quiet", "--no-commit", "--no-ff", theirs)
 				s.repo.Commit("Merge theirs", map[string]string{"fix.txt": "fixed in the merge\n"})
 				s.signing()
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 
 				const stops = "error: " + branch + " has a merge commit and isn't on top of main\nhint:  git "
-				text := s.refuses(1, "", []string{"--yes"}, stops+"merge origin/main\n")
+				text := s.changesNothing(1, "", []string{"--yes"}, stops+"merge origin/main\n")
 				s.lacks(text, "checks", "rebase")
 				s.repo.Git("switch", "--quiet", "main")
-				s.refuses(1, "", []string{branch, "--yes"}, stops+"switch "+branch+" && git merge origin/main\n")
+				s.changesNothing(1, "", []string{branch, "--yes"}, stops+"switch "+branch+" && git merge origin/main\n")
 				folder := filepath.Join(s.t.TempDir(), "linked")
 				s.repo.Git("worktree", "add", "--quiet", folder, branch)
-				gittest.ContainsWrapped(s.t, s.refuses(1, "", []string{branch, "--dry-run"}), stops+"-C "+folder+" merge origin/main\n")
+				gittest.ContainsWrapped(s.t, s.changesNothing(1, "", []string{branch, "--dry-run"}), stops+"-C "+folder+" merge origin/main\n")
 				s.repo.Git("worktree", "remove", folder)
 
 				s.repo.Git("switch", "--quiet", branch)
@@ -389,7 +368,7 @@ func TestPr(t *testing.T) {
 				goes := func(state string) {
 					s.t.Helper()
 					was := s.repo.Git("rev-parse", branch)
-					listed := s.refuses(0, "", []string{"--dry-run"}, "\n\n  git push origin "+branch+"\n  then ")
+					listed := s.changesNothing(0, "", []string{"--dry-run"}, "\n\n  git push origin "+branch+"\n  then ")
 					s.lacks(listed, "git rebase", "warning")
 					s.succeeds("y\n", nil, "ok      push     "+branch+", "+state+"\n")
 					s.proposed(1, s.remote, branch, "feat(view): show five days", "")
@@ -402,9 +381,9 @@ func TestPr(t *testing.T) {
 				// the forge has something newer, before cortex looks and after it
 				s.repo.Git("push", "--quiet", s.remote, s.repo.CommitOn(branch, "fix: elsewhere", nil)+":refs/heads/"+branch)
 				const lost = "error: " + branch + " on origin has commits that aren't here\nhint:  git "
-				s.refuses(1, "", []string{"--yes"}, lost+"pull --no-rebase origin "+branch+"\n")
+				s.changesNothing(1, "", []string{"--yes"}, lost+"pull --no-rebase origin "+branch+"\n")
 				s.repo.Git("switch", "--quiet", "main")
-				s.refuses(1, "", []string{branch, "--yes"}, lost+"switch "+branch+" && git pull --no-rebase origin")
+				s.changesNothing(1, "", []string{branch, "--yes"}, lost+"switch "+branch+" && git pull --no-rebase origin")
 				s.repo.Git("switch", "--quiet", branch)
 				s.repo.Git("pull", "--quiet", "--no-rebase", "origin", branch)
 				s.repo.Commit("docs: a note", map[string]string{"note.txt": "a note\n"})
@@ -423,7 +402,7 @@ func TestPr(t *testing.T) {
 				goes("not signed")
 				s.repo.Git("reset", "--quiet", "--soft", "origin/main")
 				s.repo.Commit("feat(view): show five days", nil)
-				s.refuses(0, "", []string{"--dry-run"}, "\n\n  git push --force-with-lease="+branch+":")
+				s.changesNothing(0, "", []string{"--dry-run"}, "\n\n  git push --force-with-lease="+branch+":")
 				s.succeeds("y\n", nil, "ok      push     "+branch+", signed\n")
 				s.proposed(1, s.remote, branch, "feat(view): show five days", "")
 
@@ -435,64 +414,64 @@ func TestPr(t *testing.T) {
 		{
 			name: "a rebase that stops without a conflict shows git's reason",
 			run: func(s *scene) {
-				s.onBranch()
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.startBranch()
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				s.hook("pre-rebase", "echo 'not today' >&2; false")
-				text := s.refuses(1, "", []string{"--yes"}, "error: git rebase origin/main exited with ", "\n  not today\n")
+				text := s.changesNothing(1, "", []string{"--yes"}, "error: git rebase origin/main exited with ", "\n  not today\n")
 				s.lacks(text, "conflicts")
 			},
 		},
 		{
 			name: "rebase.updateRefs and notes.rewriteRef change no other ref in a dry run",
 			run: func(s *scene) {
-				s.onBranch()
+				s.startBranch()
 				s.repo.Git("branch", "feat/below", "HEAD~1")
 				s.repo.Git("switch", "--quiet", "main")
 				s.repo.Git("config", "--global", "rebase.updateRefs", "true")
 				s.repo.Git("config", "--global", "notes.rewriteRef", "refs/notes/*")
 				s.repo.Git("notes", "add", "-m", "mine", branch)
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
-				s.refuses(0, "", []string{branch, "--dry-run"}, "ok      rebase   onto origin/main\n", "  git rebase origin/main "+branch+"\n")
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.changesNothing(0, "", []string{branch, "--dry-run"}, "ok      rebase   onto origin/main\n", "  git rebase origin/main "+branch+"\n")
 			},
 		},
 		{
 			name: "a red check, and a branch without the flake that main has",
 			run: func(s *scene) {
-				s.onBranch()
-				s.set("repo", `check = "echo 'TWO is shouted'; exit 1"`)
-				s.refuses(1, "", []string{"--yes"}, "failed  checks   ", " exited with 1\n\n  TWO is shouted\n")
-				s.set("repo", fmt.Sprintf("check = %q", `echo 'checking derivation checks.x86_64-linux.release...'; `+
+				s.startBranch()
+				s.setTable("repo", `check = "echo 'TWO is shouted'; exit 1"`)
+				s.changesNothing(1, "", []string{"--yes"}, "failed  checks   ", " exited with 1\n\n  TWO is shouted\n")
+				s.setTable("repo", fmt.Sprintf("check = %q", `echo 'checking derivation checks.x86_64-linux.release...'; `+
 					`echo "error: failed to build attribute 'checks.x86_64-linux.release'"; exit 1`))
-				s.refuses(1, "", []string{"--yes"}, "failed  checks   1 failed, 0 passed\n\n  release\n")
-				s.set("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
+				s.changesNothing(1, "", []string{"--yes"}, "failed  checks   1 failed, 0 passed\n\n  release\n")
+				s.setTable("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
 				s.succeeds("", []string{"--yes"}, "skipped checks   no flake.nix\n")
-				s.onMain("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
+				s.commitOnRemote("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
 				s.repo.Git("fetch", "--quiet", "origin")
 				s.repo.Git("branch", "chore/no-flake", s.repo.CommitOn("origin/main", "chore: no flake",
 					map[string]string{settings.FlakeFile: gittest.Removed}))
-				s.refuses(1, "", []string{"chore/no-flake", "--yes"}, "failed  checks   flake.nix removed\n\n  the checks need it\n")
+				s.changesNothing(1, "", []string{"chore/no-flake", "--yes"}, "failed  checks   flake.nix removed\n\n  the checks need it\n")
 			},
 		},
 		{
 			name: "the project's file counts as origin has it now, whatever the last fetch or a change to the refs here left",
 			run: func(s *scene) {
 				const file = ".claude/" + settings.FileName
-				s.onBranch()
+				s.startBranch()
 				s.repo.Git("update-ref", "refs/remotes/origin/main", s.repo.CommitOn("main", "chore: not pushed",
 					map[string]string{file: "[repo]\ncheck = \"not pushed\"\n[forge]\nurl = \"https://example.org\"\n"}))
-				s.onMain("chore: a check", map[string]string{file: "[repo]\n" + checkRuns + "\n"})
-				s.refuses(0, "", []string{"--dry-run"}, "-> main, 2 commits\n", "ok      checks   touch ")
+				s.commitOnRemote("chore: a check", map[string]string{file: "[repo]\n" + checkRuns + "\n"})
+				s.changesNothing(0, "", []string{"--dry-run"}, "-> main, 2 commits\n", "ok      checks   touch ")
 				gittest.Run(s.t, s.remote, "git", "branch", "-m", "main", "trunk")
-				s.refuses(0, "", []string{"--dry-run"}, "-> trunk, 2 commits\n", "ok      checks   touch ")
+				s.changesNothing(0, "", []string{"--dry-run"}, "-> trunk, 2 commits\n", "ok      checks   touch ")
 
 				// a memory in another repo counts as the last fetch there left it
 				memories, _ := gittest.WithOrigin(s.t, "memories", map[string]string{settings.FileName: "[repo]\ncheck = \"echo memory\"\n"})
-				s.set("memory", fmt.Sprintf("project = %q", memories.Top))
+				s.setTable("memory", fmt.Sprintf("project = %q", memories.Top))
 				s.repo.Commit("chore: not the project's file", map[string]string{settings.FileName: "[container]\nextra_packages = [\"jq\"]\n"})
-				s.lacks(s.refuses(0, "", []string{"--dry-run"}, "ok      checks   echo memory\n"), "warning")
+				s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "ok      checks   echo memory\n"), "warning")
 				memories.Commit("chore: a wrong name", map[string]string{settings.FileName: "[repo]\nchecks = \"true\"\n"})
 				memories.Git("push", "--quiet", "origin", "main")
-				text := s.refuses(1, "", []string{"--yes"})
+				text := s.changesNothing(1, "", []string{"--yes"})
 				gittest.ContainsWrapped(s.t, text, "error: "+memories.Top+"/"+settings.FileName+":2 on origin/main: repo.checks is not a setting\n")
 				s.lacks(text, "warning", "ok      checks")
 			},
@@ -518,21 +497,21 @@ func TestPr(t *testing.T) {
 					{"[repo\n" + right, ":1", ": ", "\n[repo\n" + right, ":2", ": "},
 				} {
 					number, one := fmt.Sprint(i), func(name string) string { return fmt.Sprintf("%s-%d", name, i) }
-					s.set("repo", checkRuns+"\nformat = \"true\"")
-					s.set("commit", "")
+					s.setTable("repo", checkRuns+"\nformat = \"true\"")
+					s.setTable("commit", "")
 					s.repo.Git("fetch", "--quiet", "origin")
 					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("wrong"), "origin/main")
 					s.repo.Commit("chore: a setting", map[string]string{file: wrong.content})
-					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on "+one("wrong")+wrong.mistake), "checks", "warning")
+					s.lacks(s.changesNothing(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on "+one("wrong")+wrong.mistake), "checks", "warning")
 
 					// it got to main another way, so no branch goes out that has it as well, or a mistake of its own
 					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("other"), "origin/main")
 					s.repo.Commit("docs: a note", map[string]string{one("note"): "a note\n"})
-					s.onMain("chore: a setting", map[string]string{file: wrong.content})
-					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on origin/main"+wrong.mistake), "checks", "warning")
+					s.commitOnRemote("chore: a setting", map[string]string{file: wrong.content})
+					s.lacks(s.changesNothing(1, "", []string{"--yes"}, "error: "+file+wrong.line+" on origin/main"+wrong.mistake), "checks", "warning")
 					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("worse"), "origin/main")
 					s.repo.Commit("chore: a setting", map[string]string{file: wrong.worse})
-					s.lacks(s.refuses(1, "", []string{"--yes"}, "error: "+file+wrong.worseLine+" on "+one("worse")+wrong.other), "checks", "warning")
+					s.lacks(s.changesNothing(1, "", []string{"--yes"}, "error: "+file+wrong.worseLine+" on "+one("worse")+wrong.other), "checks", "warning")
 
 					// the commit that corrects it goes through, with one warning from both hooks
 					s.repo.Git("switch", "--quiet", "--no-track", "-c", one("correct"), "origin/main")
@@ -542,11 +521,10 @@ func TestPr(t *testing.T) {
 					if strings.Count(text, "warning:") != 1 {
 						s.t.Errorf("not one warning:\n%s", text)
 					}
-					s.onMain("docs: "+number, map[string]string{"README.md": number + "\n"})
+					s.commitOnRemote("docs: "+number, map[string]string{"README.md": number + "\n"})
 					s.succeeds("y\n", nil, "ok      rebase ", "\nwarning: "+file+wrong.line+" on origin/main"+wrong.mistake, "\n  the project's settings don't count\n", "ok      checks   touch \"$RAN\"\n",
 						"\nwarning: "+file+" changes what runs with your rights\n  check: not set -> true\n", "/pulls/"+fmt.Sprint(i+1)+"\n")
 
-					// merged, everything works again
 					s.repo.Git("push", "--quiet", s.remote, one("correct")+":refs/heads/main")
 					s.repo.Git("fetch", "--quiet", "origin")
 					s.repo.Git("switch", "--quiet", one("other"))
@@ -554,20 +532,20 @@ func TestPr(t *testing.T) {
 					if text := commits("docs: a note"); text != "" {
 						s.t.Errorf("a commit after the correction:\n%s", text)
 					}
-					s.lacks(s.refuses(0, "", []string{"--dry-run"}, "ok      checks   true\n"), "warning")
+					s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "ok      checks   true\n"), "warning")
 				}
 			},
 		},
 		{
 			name: "Ctrl-C during the checks and SIGTERM at the question leave everything as it was",
 			run: func(s *scene) {
-				s.onBranch()
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.startBranch()
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				for signal, at := range map[syscall.Signal]struct{ check, ready string }{
 					syscall.SIGINT:  {`touch "$RAN"; sleep 5`, ""},
 					syscall.SIGTERM: {"true", "[y/N]"},
 				} {
-					s.set("repo", fmt.Sprintf("check = %q", at.check))
+					s.setTable("repo", fmt.Sprintf("check = %q", at.check))
 					before := s.state()
 					text, temporary, ended := gittest.Interrupt(s.t, func(text string) bool {
 						_, err := os.Stat(s.ran)
@@ -590,14 +568,14 @@ func TestPr(t *testing.T) {
 				}
 				s.repo.Commit("docs: a link", nil)
 				s.repo.Git("push", "--quiet", s.remote, "main")
-				s.onBranch()
-				s.onMain("docs: no link", map[string]string{"docs": gittest.Removed})
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n", "docs/index.md": "hours\n"})
-				s.refuses(0, "", []string{"--dry-run"}, "ok      checks")
+				s.startBranch()
+				s.commitOnRemote("docs: no link", map[string]string{"docs": gittest.Removed})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n", "docs/index.md": "hours\n"})
+				s.changesNothing(0, "", []string{"--dry-run"}, "ok      checks")
 
 				blocked := func(below string) string {
 					s.t.Helper()
-					text := s.refuses(1, "", []string{"--yes"})
+					text := s.changesNothing(1, "", []string{"--yes"})
 					gittest.ContainsWrapped(s.t, text, "error: "+branch+" is checked out in "+s.repo.Top+" with changes that would be overwritten\n"+below)
 					s.lacks(text, "checks")
 					return text
@@ -619,7 +597,7 @@ func TestPr(t *testing.T) {
 				s.repo.Git("restore", "README.md")
 
 				// main brings files where some lie that git ignores, one of them in the place of a folder
-				s.onMain("chore: files", map[string]string{"local.env": "main's\n", "local-folder/file": "main's\n"})
+				s.commitOnRemote("chore: files", map[string]string{"local.env": "main's\n", "local-folder/file": "main's\n"})
 				gittest.Write(s.t, filepath.Join(s.repo.Top, ".git", "info", "exclude"), "local*\n")
 				for _, ignored := range []string{"local.env", "local-folder", "local.env/below"} {
 					s.repo.Write(map[string]string{ignored: "can't be got back\n"})
@@ -634,12 +612,12 @@ func TestPr(t *testing.T) {
 				for i := range 12 {
 					s.repo.Write(map[string]string{fmt.Sprintf("local.env/%02d", i): "can't be got back\n"})
 				}
-				s.refuses(1, "", []string{"--yes"}, "\n  local.env/09\n  and 2 more\n")
+				s.changesNothing(1, "", []string{"--yes"}, "\n  local.env/09\n  and 2 more\n")
 				if err := os.RemoveAll("local.env"); err != nil {
 					s.t.Fatal(err)
 				}
 				s.repo.Write(map[string]string{"local.txt": "in nobody's way\n", "local.env": "main's\n"})
-				s.refuses(0, "", []string{"--dry-run"}, "ok      checks")
+				s.changesNothing(0, "", []string{"--dry-run"}, "ok      checks")
 
 				for _, underway := range []struct{ start, end, name string }{
 					{"GIT_SEQUENCE_EDITOR='sed -i 1ibreak' git rebase -i HEAD~1", "git rebase --abort", "rebased"},
@@ -651,7 +629,7 @@ func TestPr(t *testing.T) {
 					{"git bisect start HEAD HEAD~2", "git bisect reset", "bisected"},
 				} {
 					gittest.Run(s.t, s.repo.Top, "sh", "-c", underway.start)
-					gittest.ContainsWrapped(s.t, s.refuses(1, "", []string{branch, "--yes"}),
+					gittest.ContainsWrapped(s.t, s.changesNothing(1, "", []string{branch, "--yes"}),
 						"error: "+branch+" is being "+underway.name+" in "+s.repo.Top+"\n")
 					gittest.Run(s.t, s.repo.Top, "sh", "-c", underway.end)
 				}
@@ -682,14 +660,14 @@ func TestPr(t *testing.T) {
 			name: "a branch name used again after its merge, and one of a stranger's fork, get a pull request of their own",
 			run: func(s *scene) {
 				fork, _ := s.forgejo.Fork("stranger")
-				s.onBranch()
+				s.startBranch()
 				s.succeeds("", []string{"--yes"}, "/pulls/1\n")
-				s.forgejo.Click(1)
-				text := s.refuses(1, "", []string{"--yes"}, "error: "+branch+" has no commits that main doesn't have\n")
+				s.forgejo.MergeInBrowser(1)
+				text := s.changesNothing(1, "", []string{"--yes"}, "error: "+branch+" has no commits that main doesn't have\n")
 				s.lacks(text, "weather  ")
 				s.repo.Git("switch", "--quiet", "main")
 				s.repo.Git("branch", "-D", branch)
-				s.repo.OnBranch("origin/main")
+				s.repo.StartBranch("origin/main")
 				s.repo.Commit("feat: a sixth day", map[string]string{"sixth.txt": "six\n"})
 				s.repo.Git("push", "--quiet", fork, "HEAD:refs/heads/"+branch)
 				s.forgejo.Propose("stranger:"+branch, "main", "Mine")
@@ -704,15 +682,14 @@ func TestPr(t *testing.T) {
 				s.repo.Git("branch", "fix/gone", branch)
 				s.succeeds("y\n", []string{"fix/gone"}, "Open a pull request into main? [y/N] ", "/pulls/6\n")
 
-				// as after an interrupt between the push and the local branch: what was pushed from here counts only once the
-				// local branch had it, and the hint leads on
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				// interrupted after the push: what was pushed from here counts only once the local branch had it
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				s.repo.Git("fetch", "--quiet", "origin")
 				s.repo.Git("switch", "--quiet", "--detach", branch)
 				s.repo.Git("rebase", "--quiet", "origin/main")
 				s.repo.Git("push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+branch)
 				s.repo.Git("switch", "--quiet", branch)
-				s.refuses(1, "", []string{"--yes"}, "error: "+branch+" on origin has commits that aren't here\nhint:  git pull --rebase origin "+branch+"\n")
+				s.changesNothing(1, "", []string{"--yes"}, "error: "+branch+" on origin has commits that aren't here\nhint:  git pull --rebase origin "+branch+"\n")
 				s.repo.Git("pull", "--quiet", "--rebase", "origin", branch)
 				s.succeeds("", []string{"--yes"}, "/pulls/5, unchanged\n")
 				s.proposed(5, s.remote, branch, "feat: a sixth day", "")
@@ -726,7 +703,7 @@ func TestPr(t *testing.T) {
 					".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\nextra_packages = [\"jq\", \"curl\"]\n" +
 						"[repo]\ncheck = \"true\"\nformat = \"sh format.sh\"\n",
 					"testdata/" + settings.FileName: "[container\nnot toml\n"})
-				s.refuses(1, "n\n", nil, "warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n"+
+				s.changesNothing(1, "n\n", nil, "warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n"+
 					"  extra_packages: nothing -> jq, curl\n"+
 					"warning: .claude/cortex.toml changes what runs with your rights\n  check: not set -> true\n"+
 					"  format: not set -> sh format.sh\n\nOpen a pull request into main? [y/N] ")
@@ -736,31 +713,31 @@ func TestPr(t *testing.T) {
 			name: "without a forge it only pushes, into the default branch's repo whatever that branch is called",
 			run: func(s *scene) {
 				gittest.Run(s.t, s.remote, "git", "branch", "-m", "main", "trunk")
-				s.onBranch()
+				s.startBranch()
 				text := s.succeeds("y\n", nil, "weather  "+branch+" -> trunk, 2 commits\n", "Open a pull request into trunk? [y/N] ")
 				s.lacks(text, "main")
 				if base := s.forgejo.Pull(1).Base.Ref; base != "trunk" {
 					s.t.Errorf("the pull request goes into %s", base)
 				}
-				s.refuses(2, "", []string{"trunk"}, "error: branch 'trunk' not found\n"+usage)
+				s.changesNothing(2, "", []string{"trunk"}, "error: branch 'trunk' not found\n"+usage)
 
 				s.repo.Commit("fix: the width", map[string]string{"view.txt": "wide\n"})
 				forge := s.config["forge"]
-				s.set("forge", "")
-				s.refuses(0, "", []string{"--dry-run"}, "\n\n  3 files changed, 3 insertions, 1 deletion\n\nskipped pr       forge.url not set\n\n  git push ")
+				s.setTable("forge", "")
+				s.changesNothing(0, "", []string{"--dry-run"}, "\n\n  3 files changed, 3 insertions, 1 deletion\n\nskipped pr       forge.url not set\n\n  git push ")
 				s.succeeds("y\n", nil, "checks   true\n\n  3 files changed, 3 insertions, 1 deletion\n\nPush to origin/"+branch+"? [y/N] ",
 					"ok      push     "+branch+", not signed\nskipped pr       forge.url not set\n")
-				s.set("forge", strings.Replace(forge, "127.0.0.1", "forge.example.org", 1))
+				s.setTable("forge", strings.Replace(forge, "127.0.0.1", "forge.example.org", 1))
 				s.succeeds("", nil, "skipped push     already up to date\nskipped pr       origin is on another host than forge.url\n")
 			},
 		},
 		{
 			name: "in a session: over HTTPS into the fork, without a question or a signature",
 			run: func(s *scene) {
-				s.session()
+				s.enterSession()
 				s.signing()
-				s.onBranch()
-				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.startBranch()
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
 				// what git push has on its command line, then what it gets for the forge and for another host
 				given, forge := filepath.Join(s.t.TempDir(), "given"), strings.TrimPrefix(s.forgejo.URL, "http://")
 				s.hook("pre-push", fmt.Sprintf(`{ cat /proc/$PPID/cmdline; for host in %s example.org; do
@@ -770,14 +747,14 @@ func TestPr(t *testing.T) {
 				s.lacks(text, title, "changed", "[y/N]", "signed", "warning")
 				s.proposed(1, s.fork, branch, title, body)
 				keys, _ := os.ReadFile(given)
-				gittest.Contains(s.t, string(keys), "push", "\npassword="+forgetest.Token+"builder\nthat was for "+forge+"\nthat was for example.org\n")
-				if strings.Count(string(keys), forgetest.Token) != 1 {
+				gittest.Contains(s.t, string(keys), "push", "\npassword="+forgetest.TokenPrefix+"builder\nthat was for "+forge+"\nthat was for example.org\n")
+				if strings.Count(string(keys), forgetest.TokenPrefix) != 1 {
 					s.t.Errorf("the token is on a command line, or goes to another host:\n%s", keys)
 				}
 				if signed := s.repo.Git("cat-file", "commit", "HEAD"); strings.Contains(signed, "gpgsig") {
 					s.t.Errorf("the session signed:\n%s", signed)
 				}
-				s.refuses(0, "", nil, "skipped push     already up to date\n", "/pulls/1, unchanged\n")
+				s.changesNothing(0, "", nil, "skipped push     already up to date\n", "/pulls/1, unchanged\n")
 
 				// someone else, such as the owner, commits to the branch in the fork
 				theirs := s.repo.CommitOn(branch, "fix: the owner's own", map[string]string{"owner.txt": "mine\n"})
@@ -785,13 +762,13 @@ func TestPr(t *testing.T) {
 				s.repo.Commit("fix: the width", map[string]string{"view.txt": "wide\n"})
 				address := s.forgejo.URL + "/builder/weather.git"
 				lost := "error: " + branch + " on builder/weather has commits that aren't here\nhint:  git pull --rebase " + address + " " + branch + "\n"
-				s.refuses(1, "", nil, lost)
+				s.changesNothing(1, "", nil, lost)
 				s.repo.Git("pull", "--quiet", "--rebase", s.fork, branch)
 				s.succeeds("", nil, "/pulls/1, updated\n")
 				s.proposed(1, s.fork, branch, title, body)
 
 				// an account that may write into the repo needs no fork
-				s.set("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
+				s.setTable("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
 				s.succeeds("", nil, "ok      push     "+branch+"\nok      pr       "+s.forgejo.URL+"/pulls/2\n")
 				s.proposed(2, s.remote, branch, title, body)
 			},
@@ -799,39 +776,39 @@ func TestPr(t *testing.T) {
 		{
 			name: "what is missing is named before the checks run",
 			run: func(s *scene) {
-				s.set("repo", checkRuns)
-				s.onBranch()
+				s.setTable("repo", checkRuns)
+				s.startBranch()
 				yes := []string{"--yes"}
 				empty := filepath.Join(os.Getenv("HOME"), "token")
 				gittest.Write(s.t, empty, "\n")
 				wrong := filepath.Join(os.Getenv("HOME"), "wrong")
 				gittest.Write(s.t, wrong, "wrong\n")
-				forge := func(token string) { s.set("forge", fmt.Sprintf("url = %q\n%s", s.forgejo.URL, token)) }
+				forge := func(token string) { s.setTable("forge", fmt.Sprintf("url = %q\n%s", s.forgejo.URL, token)) }
 				forge("")
-				s.refuses(1, "", yes, "error: forge.token_file is not set, and forge.url needs it\n")
+				s.changesNothing(1, "", yes, "error: forge.token_file is not set, and forge.url needs it\n")
 				forge(`token_file = "~/token"`)
-				s.refuses(1, "", yes, "error: no token in ~/token (forge.token_file)\n")
+				s.changesNothing(1, "", yes, "error: no token in ~/token (forge.token_file)\n")
 				forge(`token_file = "~/wrong"`)
-				s.refuses(1, "", yes, "error: the forge refused the token (forge.token_file)\n")
+				s.changesNothing(1, "", yes, "error: the forge refused the token (forge.token_file)\n")
 				s.t.Setenv("GIT_SSH_COMMAND", "false")
-				s.refuses(1, "", yes, "error: git fetch --quiet --prune origin exited with 128\n  ")
+				s.changesNothing(1, "", yes, "error: git fetch --quiet --prune origin exited with 128\n  ")
 				s.repo.Git("remote", "rename", "origin", "upstream")
-				s.refuses(1, "", yes, "error: remote 'origin' not found\n")
+				s.changesNothing(1, "", yes, "error: remote 'origin' not found\n")
 				s.repo.Git("remote", "rename", "upstream", "origin")
 
-				s.session()
+				s.enterSession()
 				session := s.config["session"]
-				s.set("session", "fork = true")
-				s.refuses(1, "", yes, "error: session.token_file is not set, so this session can't open pull requests\n")
-				s.set("session", "token_file = \"~/wrong\"\nfork = true")
-				s.refuses(1, "", yes, "error: the forge refused the token (session.token_file)\n")
-				s.set("session", fmt.Sprintf("token_file = %q\nfork = true", s.forgejo.TokenFile))
-				s.refuses(1, "", yes, "error: this session's account has no fork of owner/weather\n")
-				s.set("session", session)
-				s.set("forge", "")
-				s.refuses(1, "", yes, "error: forge.url is not set, and session.fork needs it\n")
-				s.set("forge", `url = "https://forge.example.org"`)
-				s.refuses(1, "", yes, "error: origin is on another host than forge.url, and session.fork needs the forge\n")
+				s.setTable("session", "fork = true")
+				s.changesNothing(1, "", yes, "error: session.token_file is not set, so this session can't open pull requests\n")
+				s.setTable("session", "token_file = \"~/wrong\"\nfork = true")
+				s.changesNothing(1, "", yes, "error: the forge refused the token (session.token_file)\n")
+				s.setTable("session", fmt.Sprintf("token_file = %q\nfork = true", s.forgejo.TokenFile))
+				s.changesNothing(1, "", yes, "error: this session's account has no fork of owner/weather\n")
+				s.setTable("session", session)
+				s.setTable("forge", "")
+				s.changesNothing(1, "", yes, "error: forge.url is not set, and session.fork needs it\n")
+				s.setTable("forge", `url = "https://forge.example.org"`)
+				s.changesNothing(1, "", yes, "error: origin is on another host than forge.url, and session.fork needs the forge\n")
 				if _, err := os.Stat(s.ran); err == nil {
 					s.t.Errorf("the checks ran")
 				}
@@ -841,19 +818,19 @@ func TestPr(t *testing.T) {
 			name: "wrong calls, a text without a title, and the help",
 			run: func(s *scene) {
 				s.repo.Git("switch", "--quiet", "--detach")
-				s.refuses(2, "", nil, "error: not on a branch\n"+usage)
-				s.refuses(2, "", []string{"main"}, "error: main can't go into itself\n"+usage)
-				s.refuses(2, "", []string{"feat/nothing"}, "error: branch 'feat/nothing' not found\n"+usage)
+				s.changesNothing(2, "", nil, "error: not on a branch\n"+usage)
+				s.changesNothing(2, "", []string{"main"}, "error: main can't go into itself\n"+usage)
+				s.changesNothing(2, "", []string{"feat/nothing"}, "error: branch 'feat/nothing' not found\n"+usage)
 				for _, arguments := range [][]string{{"main", "dev"}, {"--draft"}, {"--text", ""}} {
-					s.refuses(2, "", arguments, "error: pr takes a branch or the number of a pull request, --text, --yes and --dry-run\n"+usage)
+					s.changesNothing(2, "", arguments, "error: pr takes a branch or the number of a pull request, --text, --yes and --dry-run\n"+usage)
 				}
-				s.refuses(2, "", []string{"14", "--text", "pr-text.md"}, "error: --text goes with a branch, not with a number\n"+usage)
-				s.refuses(2, "", []string{"14", "--yes"}, "error: --yes doesn't go with a number: someone else's pull request always asks\n"+usage)
-				s.onBranch()
-				s.refuses(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md not found\n")
+				s.changesNothing(2, "", []string{"14", "--text", "pr-text.md"}, "error: --text goes with a branch, not with a number\n"+usage)
+				s.changesNothing(2, "", []string{"14", "--yes"}, "error: --yes doesn't go with a number: someone else's pull request always asks\n"+usage)
+				s.startBranch()
+				s.changesNothing(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md not found\n")
 				s.repo.Write(map[string]string{"pr-text.md": "\nonly text\n"})
-				s.refuses(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md has no title in its first line\n")
-				s.refuses(0, "", []string{"--help"}, usage+"\nBrings a branch up to date, ")
+				s.changesNothing(1, "", []string{"--text", "pr-text.md"}, "error: pr-text.md has no title in its first line\n")
+				s.changesNothing(0, "", []string{"--help"}, usage+"\nBrings a branch up to date, ")
 			},
 		},
 	}
