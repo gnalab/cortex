@@ -109,6 +109,38 @@ func (s *scene) commitOnRemote(message string, files map[string]string) {
 	s.repo.CommitOnRemote(s.remote, message, files)
 }
 
+// each step is a git command on main, which goes to the remote; the branch is checked out again afterwards
+func (s *scene) onMain(steps ...[]string) {
+	s.t.Helper()
+	s.repo.Git("switch", "--quiet", "main")
+	s.repo.Git("pull", "--quiet", s.remote, "main")
+	for _, step := range steps {
+		s.repo.Git(step...)
+	}
+	s.repo.Git("push", "--quiet", s.remote, "main")
+	s.repo.Git("switch", "--quiet", branch)
+}
+
+// what is printed for commits that main has taken, up to the row of the rebase
+func (s *scene) taken(state string, revisions ...string) string {
+	s.t.Helper()
+	text := "\nwarning: commits that main has taken before are " + state + "\n"
+	for _, revision := range revisions {
+		commit := s.repo.Git("rev-parse", revision)
+		text += "  " + commit[:7] + " " + s.repo.Git("log", "-1", "--format=%s", commit) + "\n"
+	}
+	return text + "\nok      rebase"
+}
+
+// the commits that the branch has on the remote and main doesn't, oldest first
+func (s *scene) goesOut(subjects ...string) {
+	s.t.Helper()
+	there := gittest.Run(s.t, s.remote, "git", "log", "--reverse", "--format=%s", "main.."+branch)
+	if want := strings.Join(subjects, "\n"); there != want {
+		s.t.Errorf("the branch went out with\n%s\nand not with\n%s", there, want)
+	}
+}
+
 func (s *scene) state() string {
 	s.t.Helper()
 	state := []string{s.repo.State(s.remote), fmt.Sprint(s.forgejo.WriteCount()),
@@ -341,6 +373,69 @@ func TestPr(t *testing.T) {
 				s.changesNothing(1, "", []string{"--yes"}, conflict+"\n")
 				s.repo.Git("switch", "--quiet", "main")
 				s.changesNothing(1, "", []string{branch, "--yes"}, conflict+" "+branch+"\n")
+			},
+		},
+		{
+			name: "commits that main took and reverted are applied again, and the command of the dry run does the same",
+			run: func(s *scene) {
+				s.startBranch()
+				s.repo.Commit("fix(view): two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
+				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"},
+					[]string{"cherry-pick", branch + "~2", branch + "~1", branch}, []string{"revert", "--no-edit", "HEAD", "HEAD~2"})
+				// main still has the one between them
+				again := s.taken("applied again", branch+"~2", branch)
+				typed := "git rebase --reapply-cherry-picks origin/main " + branch
+				s.changesNothing(0, "", []string{"--dry-run"}, "-> main, 3 commits\n"+again, "\n  "+typed+"\n")
+				s.repo.Git("branch", "typed", branch)
+				gittest.Run(s.t, s.repo.Top, "sh", "-c", strings.ReplaceAll(typed, branch, "typed"))
+				s.repo.Git("switch", "--quiet", branch)
+				s.succeeds("", []string{"--yes"}, again, "\n  1 file changed, 1 insertion, 1 deletion\n")
+				s.goesOut("feat(view): show five days", "fix(view): two")
+				if there := s.repo.Git("diff", "typed", branch); there != "" {
+					s.t.Errorf("typed, the command gives something else:\n%s", there)
+				}
+			},
+		},
+		{
+			name: "commits that main took and still has drop out, and those it has changed since are left out without a stop",
+			run: func(s *scene) {
+				s.startBranch()
+				s.repo.Commit("fix(view): two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
+				s.repo.Git("commit", "--quiet", "--allow-empty", "-m", "chore: empty")
+				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "chore: empty on main"}, []string{"cherry-pick", branch + "~2"})
+				s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "ok      rebase   onto origin/main\n"), "warning")
+
+				leftOut := s.taken("left out", branch+"~3", branch+"~2", branch+"~1")
+				s.onMain([]string{"cherry-pick", branch + "~3", branch + "~1"})
+				s.changesNothing(0, "", []string{"--dry-run"}, leftOut, "\n  git rebase origin/main "+branch+"\n")
+				s.commitOnRemote("docs: by the hour", map[string]string{"forecast.txt": "one\nby the hour\nthree\n"})
+				s.changesNothing(0, "", []string{"--dry-run"}, leftOut, "\n  git rebase origin/main "+branch+"\n")
+				s.succeeds("", []string{"--yes"}, leftOut)
+				s.goesOut("chore: empty")
+			},
+		},
+		{
+			name: "commits that main took are named where the way out of a conflict leaves them out",
+			run: func(s *scene) {
+				s.startBranch()
+				s.repo.Commit("docs: five days", map[string]string{"README.md": "weather, five days\n"})
+				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch + "~2"},
+					[]string{"revert", "--no-edit", "HEAD"})
+				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				s.changesNothing(1, "", []string{"--yes"}, strings.TrimSuffix(s.taken("left out", branch+"~2"), "\nok      rebase")+
+					"error: "+branch+" conflicts with main in README.md\nhint:  git rebase origin/main\n")
+			},
+		},
+		{
+			name: "a submodule's commit that main reverted is applied again, also if diff.ignoreSubmodules hides it",
+			run: func(s *scene) {
+				s.repo.Git("branch", branch, s.repo.CommitOn("main", "feat: a submodule",
+					map[string]string{"sub": gittest.Gitlink(s.repo.Git("rev-parse", "main"))}))
+				s.repo.Git("config", "--global", "diff.ignoreSubmodules", "all")
+				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch},
+					[]string{"revert", "--no-edit", "HEAD"})
+				s.succeeds("", []string{"--yes"}, s.taken("applied again", branch))
+				s.goesOut("feat: a submodule")
 			},
 		},
 		{

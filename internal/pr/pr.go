@@ -105,9 +105,11 @@ type sending struct {
 	// each empty without one; theirs is the last commit of someone else's pull request
 	local, remoteCommit, outgoing, theirs string
 	// it has a merge commit: a rebase or a new signature would give what that brought new hashes, or lose changes in it
-	asIs  bool
-	open  *forge.Pull
-	words message
+	asIs bool
+	// the rebase applies commits again that the target branch had taken
+	reapplies bool
+	open      *forge.Pull
+	words     message
 }
 
 func (m *proposing) branch(name, file string) error {
@@ -236,7 +238,7 @@ func (m *proposing) propose(s *sending) error {
 	if m.dryRun {
 		m.skipsRequest()
 		if checked != s.local || signs {
-			commands = append(commands, m.rebaseShown(signs, s.branch))
+			commands = append(commands, m.rebaseShown(signs, s))
 		}
 		if checked != s.remoteCommit || signs {
 			commands = append(commands, m.pushShown(s))

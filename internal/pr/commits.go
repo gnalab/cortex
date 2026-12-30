@@ -4,6 +4,7 @@ package pr
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cortex/internal/git"
@@ -25,6 +26,9 @@ func (m *proposing) own(tip string) ([]string, error) {
 	return strings.Fields(list), err
 }
 
+// Without it, a rebase leaves out every commit whose patch the target branch has as well, also if it was reverted there.
+const reapply = "--reapply-cherry-picks"
+
 func (m *proposing) rebased(at *git.Repo, s *sending) (string, error) {
 	name := s.branch
 	if m.Repo.Includes(s.local, m.targetCommit) {
@@ -39,7 +43,24 @@ func (m *proposing) rebased(at *git.Repo, s *sending) (string, error) {
 	}
 	// notes.rewriteRef would have the rebase change the owner's notes
 	quiet := at.WithVariable("GIT_NOTES_REWRITE_REF", "")
-	if _, err := quiet.Git("rebase", "--quiet", "--no-update-refs", "--no-gpg-sign", m.targetCommit); err != nil {
+	rebase := []string{"rebase", "--quiet", "--no-update-refs", "--no-gpg-sign", m.targetCommit}
+	taken, err := m.taken(s.local)
+	if err != nil {
+		return "", err
+	}
+	if len(taken) > 0 {
+		_, err := quiet.Git(append(rebase, reapply)...)
+		if s.reapplies = err == nil; !s.reapplies {
+			at.Git("rebase", "--abort")
+			// such as one whose lines the target branch has changed since
+			m.warnOfTaken("left out", taken)
+		}
+	}
+	if s.reapplies {
+		if err := m.warnOfReapplied(at, taken); err != nil {
+			return "", err
+		}
+	} else if _, err := quiet.Git(rebase...); err != nil {
 		files, _ := at.Paths("diff", "--name-only", "-z", "--diff-filter=U")
 		at.Git("rebase", "--abort")
 		if len(files) > 0 {
@@ -64,6 +85,45 @@ func (m *proposing) rebased(at *git.Repo, s *sending) (string, error) {
 	return result, nil
 }
 
+type takenCommit struct{ hash, written, subject string }
+
+// those whose patch the target branch has as well, oldest first
+func (m *proposing) taken(tip string) ([]takenCommit, error) {
+	list, err := m.Repo.Git("log", "--reverse", "--cherry-mark", "--right-only", "--no-show-signature", "--raw",
+		"--ignore-submodules=none", "--format=%x00%m%H %at %s", m.targetCommit+"..."+tip)
+	var taken []takenCommit
+	for _, entry := range git.SplitAtNUL(list) {
+		// a rebase keeps what was empty from the start
+		if commit, marked := strings.CutPrefix(entry, "="); marked && strings.Contains(commit, "\n:") {
+			line, _, _ := strings.Cut(commit, "\n")
+			fields := strings.SplitN(line, " ", 3)
+			taken = append(taken, takenCommit{fields[0], fields[1], fields[2]})
+		}
+	}
+	return taken, err
+}
+
+// git can't tell a commit that the target branch reverted from one whose text it moved, so the reader has to
+func (m *proposing) warnOfReapplied(at *git.Repo, taken []takenCommit) error {
+	// a rebase keeps when a commit was written and its subject
+	list, err := at.Git("log", "--no-show-signature", "--format=%at %s", m.targetCommit+"..HEAD")
+	again := slices.DeleteFunc(taken, func(commit takenCommit) bool {
+		return !slices.Contains(strings.Split(list, "\n"), commit.written+" "+commit.subject)
+	})
+	if len(again) > 0 {
+		m.warnOfTaken("applied again", again)
+	}
+	return err
+}
+
+func (m *proposing) warnOfTaken(what string, commits []takenCommit) {
+	var lines []string
+	for _, commit := range commits {
+		lines = append(lines, git.Short(commit.hash)+" "+commit.subject)
+	}
+	m.P.Warning("commits that "+m.target+" has taken before are "+what, lines...)
+}
+
 func (m *proposing) hasMerge(tip string) (bool, error) {
 	merge, err := m.Repo.Git("rev-list", "--merges", "--max-count=1", m.targetCommit+".."+tip)
 	return merge != "", err
@@ -80,12 +140,15 @@ func (m *proposing) commandInBranch(branch string, arguments ...string) (string,
 	return git.Shown("switch", branch) + " && " + git.Shown(arguments...), err
 }
 
-func (m *proposing) rebaseShown(signs bool, branch string) string {
+func (m *proposing) rebaseShown(signs bool, s *sending) string {
 	rebase := []string{"rebase"}
+	if s.reapplies {
+		rebase = append(rebase, reapply)
+	}
 	if signs {
 		rebase = append(rebase, "--force-rebase", "-S")
 	}
-	return git.Shown(append(rebase, m.RemoteBranch(m.target), branch)...)
+	return git.Shown(append(rebase, m.RemoteBranch(m.target), s.branch)...)
 }
 
 func (m *proposing) isHere(branch string) bool {
