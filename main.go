@@ -11,16 +11,12 @@ import (
 	"cortex/internal/output"
 	"cortex/internal/pr"
 	"cortex/internal/review"
-	"cortex/internal/save"
 	"cortex/internal/settings"
 )
 
 var usage = `usage: cortex <command> [<options>]
 
   check   runs the checks and scans unpushed commits for leaked keys
-  save    checks, commits and pushes a memory that has a repo of its own
-          --yes       pushes without asking
-          --dry-run   lists the git commands, changes nothing
   pr      runs the checks on a branch, pushes it, and opens or updates its pull request
           <branch>    the branch; default: the current one
           <number>    a pull request by someone else; always asks
@@ -45,8 +41,6 @@ func run(arguments []string) int {
 			return 0
 		case check.Name:
 			return check.Run(p, arguments[1:])
-		case save.Name:
-			return save.Run(p, arguments[1:])
 		case pr.Name:
 			return pr.Run(p, arguments[1:])
 		case review.Name:

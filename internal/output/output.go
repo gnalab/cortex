@@ -153,11 +153,7 @@ func (p *Printer) width() int {
 
 // Head is the first line: the repo and what it is about, and the lines that belong to it, such as a title, below it.
 func (p *Printer) Head(repo, about string, below ...string) {
-	text := p.color(bold, repo)
-	if about != "" {
-		text += "  " + p.visible(about)
-	}
-	p.write(head, false, text+"\n")
+	p.write(head, false, p.color(bold, repo)+"  "+p.visible(about)+"\n")
 	for _, line := range below {
 		p.indented(head, lineIndent, "", p.visible(line), true)
 	}

@@ -173,7 +173,8 @@ func TestPreCommit(t *testing.T) {
 		{
 			name: "a flake without a formatter",
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
-				standInNix(t, "error: flake 'git+file:///home/user/weather' does not provide attribute 'formatter.x86_64-linux'")
+				gittest.StandIn(t, "nix",
+					`echo "error: flake 'git+file:///home/user/weather' does not provide attribute 'formatter.x86_64-linux'" >&2; exit 1`)
 				repo.Write(map[string]string{"flake.nix": "{ }\n", "a.txt": "unformatted\n"})
 				repo.Git("add", "--all")
 				return repo.Top
@@ -345,17 +346,6 @@ func TestPreCommit(t *testing.T) {
 			}
 		})
 	}
-}
-
-// standInNix puts a nix on PATH that prints what Nix says and fails.
-func standInNix(t *testing.T, says string) {
-	t.Helper()
-	bin := t.TempDir()
-	script := "#!/bin/sh\necho \"" + says + "\" >&2\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func link(t *testing.T, target, path string) {

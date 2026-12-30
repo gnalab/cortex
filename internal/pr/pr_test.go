@@ -455,6 +455,9 @@ func TestPr(t *testing.T) {
 				s.onBranch()
 				s.set("repo", `check = "echo 'TWO is shouted'; exit 1"`)
 				s.refuses(1, "", []string{"--yes"}, "failed  checks   ", " exited with 1\n\n  TWO is shouted\n")
+				s.set("repo", fmt.Sprintf("check = %q", `echo 'checking derivation checks.x86_64-linux.release...'; `+
+					`echo "error: failed to build attribute 'checks.x86_64-linux.release'"; exit 1`))
+				s.refuses(1, "", []string{"--yes"}, "failed  checks   1 failed, 0 passed\n\n  release\n")
 				s.set("repo", fmt.Sprintf("check = %q", settings.DefaultCheck))
 				s.succeeds("", []string{"--yes"}, "skipped checks   no flake.nix\n")
 				s.onMain("chore: a flake", map[string]string{settings.FlakeFile: "{ outputs = _: { }; }\n"})
@@ -628,10 +631,13 @@ func TestPr(t *testing.T) {
 			run: func(s *scene) {
 				s.repo.Git("switch", "--quiet", "-c", branch)
 				s.repo.Commit("chore: more for the session", map[string]string{
-					".claude/" + settings.FileName:  "[container]\nextra_mounts = [\"~/.ssh\"]\n[repo]\ncheck = \"true\"\n",
+					".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\nextra_packages = [\"jq\", \"curl\"]\n" +
+						"[repo]\ncheck = \"true\"\nformat = \"sh format.sh\"\n",
 					"testdata/" + settings.FileName: "[container\nnot toml\n"})
 				s.refuses(1, "n\n", nil, "warning: .claude/cortex.toml changes what a session gets\n  extra_mounts: nothing -> ~/.ssh\n"+
-					"warning: .claude/cortex.toml changes what runs with your rights\n  check: not set -> true\n\nOpen a pull request into main? [y/N] ")
+					"  extra_packages: nothing -> jq, curl\n"+
+					"warning: .claude/cortex.toml changes what runs with your rights\n  check: not set -> true\n"+
+					"  format: not set -> sh format.sh\n\nOpen a pull request into main? [y/N] ")
 			},
 		},
 		{

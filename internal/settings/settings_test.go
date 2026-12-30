@@ -4,6 +4,7 @@ package settings_test
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,9 +17,11 @@ func TestSettings(t *testing.T) {
 	cases := []struct {
 		name string
 		// setup makes the repo cortex runs in, and the user's settings if the case has any.
-		setup     func(t *testing.T) string
-		check     string
-		plain     bool
+		setup func(t *testing.T) string
+		check string
+		plain bool
+		// mounts are the container's extra_mounts, from the home folder.
+		mounts    []string
 		noMemory  bool
 		errorFile string
 		errorLine int
@@ -101,6 +104,26 @@ func TestSettings(t *testing.T) {
 			check: "committed",
 		},
 		{
+			name: "nothing from a repo without a commit",
+			setup: func(t *testing.T) string {
+				repo := gittest.New(t, "weather")
+				repo.Write(map[string]string{".claude/cortex.toml": "[repo]\ncheck = \"unsaved\"\n"})
+				return repo.Top
+			},
+			check: settings.DefaultCheck,
+		},
+		{
+			name: "~ and {repo} in a list of paths",
+			setup: func(t *testing.T) string {
+				repo := gittest.New(t, "weather")
+				repo.Commit("first", map[string]string{
+					".claude/cortex.toml": "[container]\nextra_mounts = [\"~/hosts\", \"~/{repo}-data\"]\n"})
+				return repo.Top
+			},
+			check:  settings.DefaultCheck,
+			mounts: []string{"hosts", "weather-data"},
+		},
+		{
 			name: "the name of the repo from a linked worktree",
 			setup: func(t *testing.T) string {
 				memories := gittest.New(t, "memories")
@@ -128,7 +151,7 @@ func TestSettings(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			gittest.Isolate(t)
+			home := gittest.Isolate(t)
 			folder := c.setup(t)
 			t.Chdir(folder)
 			repo, err := git.Here()
@@ -148,6 +171,13 @@ func TestSettings(t *testing.T) {
 			}
 			if found.Repo.Check != c.check || found.Commit.Plain != c.plain || (memory.Repo == nil) != c.noMemory {
 				t.Errorf("check %q, plain %v, plain folder %v", found.Repo.Check, found.Commit.Plain, memory.Repo == nil)
+			}
+			var mounts []settings.Path
+			for _, mount := range c.mounts {
+				mounts = append(mounts, settings.Path(filepath.Join(home, mount)))
+			}
+			if !slices.Equal(found.Container.ExtraMounts, mounts) {
+				t.Errorf("extra_mounts %q, want %q", found.Container.ExtraMounts, mounts)
 			}
 		})
 	}

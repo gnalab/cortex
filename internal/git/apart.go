@@ -51,7 +51,7 @@ func (r *Repo) Apart() (*Apart, error) {
 		},
 		func() error {
 			// the attributes of a tree, the index or a work tree count for nothing
-			empty, err := a.EmptyTree()
+			empty, err := a.emptyTree()
 			a.Repo = a.With("GIT_ATTR_SOURCE", empty)
 			return err
 		},

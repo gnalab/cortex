@@ -27,25 +27,12 @@ type widened struct {
 }
 
 // ShowWidening shows whether the project's file, at the path file in repo as ProjectFile has it, gets other
-// extra_mounts, extra_packages, check or format between from and to: file empty is none, from empty is nothing yet,
-// to empty is the index.
+// extra_mounts, extra_packages, check or format between the revisions from and to; file empty is none.
 func ShowWidening(p *output.Printer, repo *git.Repo, file, from, to string) error {
 	if file == "" {
 		return nil
 	}
-	if from == "" {
-		empty, err := repo.EmptyTree()
-		if err != nil {
-			return err
-		}
-		from = empty
-	}
-	revisions := []string{"--cached", from}
-	if to != "" {
-		revisions = []string{from, to}
-	}
-	arguments := append([]string{"diff", "--name-only", "-z", "--no-renames"}, revisions...)
-	changed, err := repo.Paths(append(arguments, "--", ":(literal)"+file)...)
+	changed, err := repo.Paths("diff", "--name-only", "-z", "--no-renames", from, to, "--", ":(literal)"+file)
 	if err != nil || len(changed) == 0 {
 		return err
 	}
@@ -84,7 +71,7 @@ func ShowWidening(p *output.Printer, repo *git.Repo, file, from, to string) erro
 	return nil
 }
 
-// wideningAt reads the file at path in revision, or in the index for an empty revision.
+// wideningAt reads the file at path in revision.
 func wideningAt(repo *git.Repo, revision, path string) (widening, error) {
 	var part widening
 	content, found, err := repo.File(revision, path)

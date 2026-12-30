@@ -59,6 +59,16 @@ func Run(t *testing.T, folder string, name string, arguments ...string) string {
 	return strings.TrimSuffix(string(output), "\n")
 }
 
+// StandIn puts a program of that name first on PATH, which runs the lines of script with sh.
+func StandIn(t *testing.T, name, script string) {
+	t.Helper()
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // Repo is a temporary repo.
 type Repo struct {
 	t   *testing.T

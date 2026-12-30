@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cortex/internal/claude"
 	"cortex/internal/git"
 )
 
@@ -15,8 +14,6 @@ import (
 type Memory struct {
 	Folder string
 	Repo   *git.Repo
-	// Own is the repo's own .claude, which needs no saving of its own.
-	Own bool
 	// Inside tells whether the folder lies in the work tree of the project's repo.
 	Inside bool
 }
@@ -27,7 +24,6 @@ func Find(folder string, project *git.Repo) (Memory, error) {
 	top := resolve(project.Top)
 	memory := Memory{
 		Folder: folder,
-		Own:    folder == filepath.Join(top, claude.ProjectMemory),
 		Inside: git.Within(folder, top),
 	}
 	repo, err := git.Open(existing(folder))
@@ -41,7 +37,7 @@ func Find(folder string, project *git.Repo) (Memory, error) {
 	return memory, nil
 }
 
-// Saved is the revision whose state counts: dev if the repo has it, otherwise Pushed. It is empty if nothing is
+// Saved is the revision whose state counts: dev if the repo has it, otherwise pushed. It is empty if nothing is
 // saved yet.
 func (m Memory) Saved(dev string) string {
 	if m.Repo == nil {
@@ -50,15 +46,12 @@ func (m Memory) Saved(dev string) string {
 	if branch := "refs/heads/" + dev; m.Repo.Exists(branch) {
 		return branch
 	}
-	return m.Pushed()
+	return m.pushed()
 }
 
-// Pushed is the state of the current branch as pushed: where it is pushed to, or else its upstream branch; without a
+// pushed is the state of the current branch as pushed: where it is pushed to, or else its upstream branch; without a
 // remote, the last commit. It is empty if nothing is pushed yet.
-func (m Memory) Pushed() string {
-	if m.Repo == nil {
-		return ""
-	}
+func (m Memory) pushed() string {
 	if remotes, _ := m.Repo.Git("remote"); remotes != "" {
 		for _, target := range []string{"@{push}", "@{upstream}"} {
 			if pushed, err := m.Repo.Git("rev-parse", "--symbolic-full-name", target); err == nil && m.Repo.Exists(pushed) {

@@ -5,6 +5,7 @@ package check_test
 import (
 	"bufio"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,11 +27,16 @@ func TestCheck(t *testing.T) {
 		name      string
 		check     string
 		arguments []string
-		// commits makes the repo's history beyond its first commit, and returns more of what the output contains.
-		commits  func(repo *gittest.Repo) []string
+		// memory says that the repo holds the memories of all projects.
+		memory bool
+		// commits makes the repo's history beyond its first commit, which is pushed, and returns more of what the output
+		// contains.
+		commits  func(t *testing.T, repo *gittest.Repo) []string
 		want     string
 		contains []string
-		code     int
+		// absent is a part the output must not hold.
+		absent string
+		code   int
 	}{
 		{
 			name:  "Nix output with two failed checks",
@@ -103,9 +109,7 @@ ok      keys     no leaks found
 		{
 			name:  "a key in a commit that isn't pushed, deleted since",
 			check: "true",
-			commits: func(repo *gittest.Repo) []string {
-				repo.Git("remote", "add", "origin", gittest.Bare(t))
-				repo.Git("push", "--quiet", "origin", "main")
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
 				repo.Commit("feat: clean", map[string]string{"clean.txt": "clean\n"})
 				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
 				leaked := repo.Git("rev-parse", "HEAD")
@@ -117,16 +121,64 @@ ok      keys     no leaks found
 			contains: []string{"failed  keys     1 leak found\n"},
 			code:     1,
 		},
+		{
+			name:   "a key in a memory with a repo of its own, beside one that is pushed",
+			check:  "true",
+			memory: true,
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("chore: an old note", map[string]string{"projects/weather/aws.txt": gittest.LeakedKey})
+				repo.Git("push", "--quiet", "origin", "main")
+				repo.Commit("chore: a note", map[string]string{"projects/forecast/aws.txt": gittest.LeakedKey})
+				leaked := repo.Git("rev-parse", "HEAD")
+				return []string{"\n  " + leaked[:7] + " projects/forecast/aws.txt:1  aws-access-token\n",
+					"\nhint:  git rebase -i " + leaked + "~1\n"}
+			},
+			contains: []string{"ok      checks   true\n", "failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key whose commit is pushed during the scan, which a rebase would no longer take back",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
+				scanner, err := exec.LookPath("gitleaks")
+				if err != nil {
+					t.Fatal(err)
+				}
+				gittest.StandIn(t, "gitleaks", scanner+" \"$@\"\ncode=$?\ngit push --quiet origin main\nexit $code")
+				return nil
+			},
+			contains: []string{"failed  keys     1 leak found\n", " aws.txt:1  aws-access-token\n"},
+			absent:   "hint:",
+			code:     1,
+		},
+		{
+			name:  "a scan that fails, which isn't one without leaks",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("chore: rules", map[string]string{".gitleaks.toml": "[rules\n"})
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n", "unable to load gitleaks config"},
+			absent:   "ok      keys",
+			code:     1,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			gittest.Isolate(t)
-			gittest.UserSettings(t, "[repo]\ncheck = '''"+c.check+"'''\n")
 			repo := gittest.New(t, "weather")
+			user := "[repo]\ncheck = '''" + c.check + "'''\n"
+			if c.memory {
+				user += "[memory]\nproject = \"" + repo.Top + "/projects/{repo}\"\n"
+			}
+			gittest.UserSettings(t, user)
 			repo.Commit("feat: start", map[string]string{"README.md": "# weather\n"})
 			contains := c.contains
 			if c.commits != nil {
-				contains = append(contains, c.commits(repo)...)
+				repo.Git("remote", "add", "origin", gittest.Bare(t))
+				repo.Git("push", "--quiet", "origin", "main")
+				contains = append(contains, c.commits(t, repo)...)
 			}
 			t.Setenv(unevaluatedVariable, recorded(t, "flake-not-evaluated.txt"))
 			t.Chdir(repo.Top)
@@ -158,6 +210,9 @@ ok      keys     no leaks found
 				if !strings.Contains(got, part) {
 					t.Errorf("no %q in\n%s", part, got)
 				}
+			}
+			if c.absent != "" && strings.Contains(got, c.absent) {
+				t.Errorf("%q in\n%s", c.absent, got)
 			}
 		})
 	}

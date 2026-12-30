@@ -69,11 +69,6 @@ func WithoutRepo(env []string) []string {
 	return process.Without(env, RepoVariables...)
 }
 
-// WithIndex is the same repo with another index file.
-func (r *Repo) WithIndex(file string) *Repo {
-	return r.With(IndexVariable, file)
-}
-
 // With is the same repo with one more variable set.
 func (r *Repo) With(name, value string) *Repo {
 	return &Repo{Top: r.Top, env: process.Set(r.env, name, value)}
@@ -222,8 +217,8 @@ func (r *Repo) Stat(from, to string, options ...string) (string, error) {
 	return strings.TrimSpace(strings.NewReplacer("(+)", "", "(-)", "").Replace(stat)), err
 }
 
-// EmptyTree is the hash of the tree without files, in the repo's hash.
-func (r *Repo) EmptyTree() (string, error) {
+// emptyTree is the hash of the tree without files, in the repo's hash.
+func (r *Repo) emptyTree() (string, error) {
 	return r.Git("hash-object", "-t", "tree", os.DevNull)
 }
 

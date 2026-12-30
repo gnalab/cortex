@@ -23,9 +23,6 @@ import (
 // Remote is the remote that the repo's branches are pushed to.
 const Remote = "origin"
 
-// PushStep is the name of the step that pr and save share, as their rows name it.
-const PushStep = "push"
-
 // Way is a repo on its way to its remote, with its settings and its memory.
 type Way struct {
 	P        *output.Printer
@@ -178,8 +175,7 @@ func (w *Way) Check(at *git.Repo, target string) bool {
 			return false
 		}
 	}
-	_, passed := check.Command(w.P, at, command)
-	return passed
+	return check.Command(w.P, at, command)
 }
 
 // Signs tells whether git is set to sign commits.

@@ -18,7 +18,7 @@ import (
 const (
 	Name     = "check"
 	Step     = "checks"
-	KeysStep = "keys"
+	keysStep = "keys"
 )
 
 // Run is cortex check in the current repo.
@@ -32,7 +32,7 @@ func Run(p *output.Printer, arguments []string) int {
 		p.Error(err)
 		return p.Code()
 	}
-	if err := Head(p, repo, ""); err != nil {
+	if err := head(p, repo); err != nil {
 		p.Error(err)
 		return p.Code()
 	}
@@ -45,16 +45,16 @@ func Run(p *output.Printer, arguments []string) int {
 		p.Warning(p.Paths(memory.Folder) + " is not a git repository, so its " + settings.FileName + " isn't read")
 	}
 	Command(p, repo, found.Repo.Check)
-	if keys, _ := Keys(p, repo); len(keys) > 0 {
-		if rewrite := Rewrite(repo, keys); rewrite != "" {
-			p.Hint(rewrite)
+	if keys := scan(p, repo); len(keys) > 0 {
+		if command := rewrite(repo, keys); command != "" {
+			p.Hint(command)
 		}
 	}
 	return p.Code()
 }
 
-// Head is the first line of a command in a repo: the repo, its branch, and where it goes, if anywhere.
-func Head(p *output.Printer, repo *git.Repo, to string) error {
+// head is the first line: the repo and its branch.
+func head(p *output.Printer, repo *git.Repo) error {
 	name, err := repo.Name()
 	if err != nil {
 		return err
@@ -63,27 +63,24 @@ func Head(p *output.Printer, repo *git.Repo, to string) error {
 	if err != nil {
 		return err
 	}
-	if to != "" {
-		branch += " -> " + to
-	}
 	p.Head(name, branch)
 	return nil
 }
 
 // Command runs the repo's check and shows the result: the checks that pass are counted where the output is Nix's,
 // and each failed one is named below the row with its reasons; another command's output follows its row as it is,
-// also when it passes, so a check can name what is due. It returns whether a check ran, and whether nothing failed.
-func Command(p *output.Printer, repo *git.Repo, command string) (ran, passed bool) {
+// also when it passes, so a check can name what is due. It returns whether nothing failed.
+func Command(p *output.Printer, repo *git.Repo, command string) bool {
 	if settings.WithoutFlake(command, repo.Top) {
 		p.Skipped(Step, "no "+settings.FlakeFile)
-		return false, true
+		return true
 	}
 	step := p.Start(Step, "")
 	text, code, err := process.Command{Dir: repo.Top, Env: repo.Env()}.Shell(command)
 	if err != nil {
 		step.End()
 		p.Error(err)
-		return true, false
+		return false
 	}
 	results, isNix := parseNix(text)
 	passing := 0
@@ -99,14 +96,14 @@ func Command(p *output.Printer, repo *git.Repo, command string) (ran, passed boo
 	case code != 0 && len(failing) == 0:
 		step.Failed(fmt.Sprintf("%s exited with %d", p.Paths(command), code))
 		p.Raw(text)
-		return true, false
+		return false
 	case !isNix:
 		step.Ok(p.Paths(command))
 		p.Raw(text)
-		return true, true
+		return true
 	case len(failing) == 0:
 		step.Ok(fmt.Sprintf("%d passed", passing))
-		return true, true
+		return true
 	}
 	step.Failed(fmt.Sprintf("%d failed, %d passed", len(failing), passing))
 	for _, result := range failing {
@@ -115,28 +112,27 @@ func Command(p *output.Printer, repo *git.Repo, command string) (ran, passed boo
 			p.Detail(detail)
 		}
 	}
-	return true, false
+	return false
 }
 
-// Key is a key gitleaks found, with the commit and the file it is in.
-type Key struct {
+// key is a key gitleaks found, with the commit and the file it is in.
+type key struct {
 	Commit    string
 	File      string
 	StartLine int
 	RuleID    string
 }
 
-// Keys looks for keys in the commits that aren't on a remote yet, also in files a later commit deleted. It returns the
-// keys, and whether there were none and the scan worked.
-func Keys(p *output.Printer, repo *git.Repo) ([]Key, bool) {
+// scan looks for keys in the commits that aren't on a remote yet, also in files a later commit deleted, and returns them.
+func scan(p *output.Printer, repo *git.Repo) []key {
 	if !repo.Exists("HEAD") {
-		p.Skipped(KeysStep, "no commits yet")
-		return nil, true
+		p.Skipped(keysStep, "no commits yet")
+		return nil
 	}
 	report, err := os.CreateTemp("", "cortex-keys-*.json")
 	if err != nil {
 		p.Error(err)
-		return nil, false
+		return nil
 	}
 	report.Close()
 	defer process.Temporary(func() { os.Remove(report.Name()) })()
@@ -145,7 +141,7 @@ func Keys(p *output.Printer, repo *git.Repo) ([]Key, bool) {
 		"--no-banner", "--no-color", "--redact", "--log-opts=HEAD --not --remotes",
 		"--report-format", "json", "--report-path", report.Name(), ".")
 	content, err := os.ReadFile(report.Name())
-	var keys []Key
+	var keys []key
 	if err == nil {
 		err = json.Unmarshal(content, &keys)
 	}
@@ -153,28 +149,28 @@ func Keys(p *output.Printer, repo *git.Repo) ([]Key, bool) {
 		err = scanErr
 	}
 	if err != nil {
-		p.Failed(KeysStep, "scan failed", err.Error())
-		return nil, false
+		p.Failed(keysStep, "scan failed", err.Error())
+		return nil
 	}
 	if len(keys) == 0 {
-		p.Ok(KeysStep, "no leaks found")
-		return nil, true
+		p.Ok(keysStep, "no leaks found")
+		return nil
 	}
 	var details []string
 	for _, key := range keys {
 		details = append(details, fmt.Sprintf("%.7s %s:%d  %s", key.Commit, key.File, key.StartLine, key.RuleID))
 	}
-	p.Failed(KeysStep, output.Count(len(keys), "leak")+" found", details...)
-	return keys, false
+	p.Failed(keysStep, output.Count(len(keys), "leak")+" found", details...)
+	return keys
 }
 
-// Rewrite is the command that takes keys out of the unpushed commits, from the earliest that holds one; empty if none
+// rewrite is the command that takes keys out of the unpushed commits, from the earliest that holds one; empty if none
 // of them holds one. The rows of the keys name their commits.
-func Rewrite(repo *git.Repo, keys []Key) string {
+func rewrite(repo *git.Repo, keys []key) string {
 	list, _ := repo.Git("rev-list", "--reverse", "HEAD", "--not", "--remotes")
 	for commit := range strings.Lines(list) {
 		commit = strings.TrimSuffix(commit, "\n")
-		if !slices.ContainsFunc(keys, func(key Key) bool { return key.Commit == commit }) {
+		if !slices.ContainsFunc(keys, func(found key) bool { return found.Commit == commit }) {
 			continue
 		}
 		from := commit + "~1"

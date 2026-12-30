@@ -98,9 +98,9 @@ func (m *proposing) send(s *sending) error {
 		if err != nil {
 			return err
 		}
-		m.P.Ok(way.PushStep, detail)
+		m.P.Ok(pushStep, detail)
 	} else {
-		m.P.Skipped(way.PushStep, "already up to date")
+		m.P.Skipped(pushStep, "already up to date")
 	}
 	if follow != nil {
 		if err := follow.Run(); err != nil {

@@ -16,10 +16,11 @@ import (
 	"cortex/internal/way"
 )
 
-// The command's name, which its last step has too, and that of the step before the checks.
+// The command's name, which its last step has too, and those of the steps before and after the checks.
 const (
 	Name       = "pr"
 	rebaseStep = "rebase"
+	pushStep   = "push"
 )
 
 const usage = "cortex pr [<branch> | <pull request number>] [<options>]"
