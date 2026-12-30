@@ -165,8 +165,12 @@ func CommonDirHere() (string, error) {
 	return commonDir(process.Command{Env: os.Environ()})
 }
 
-func commonDir(in process.Command) (string, error) {
-	dir, err := in.Output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+func CommonDirOf(folder string) (string, error) {
+	return commonDir(process.Command{Env: WithoutRepo(os.Environ())}, "-C", folder)
+}
+
+func commonDir(in process.Command, options ...string) (string, error) {
+	dir, err := in.Output("git", append(options, "rev-parse", "--path-format=absolute", "--git-common-dir")...)
 	if err != nil {
 		return "", err
 	}

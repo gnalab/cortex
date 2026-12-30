@@ -2,6 +2,7 @@
 package hooks_test
 
 import (
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ func TestReferenceTransaction(t *testing.T) {
 		remoteDefault     string
 		withoutRemoteHead bool
 		mistaken          bool
+		projectIs         string
 		in                string
 		inSession         bool
 		command           [][]string
@@ -39,6 +41,12 @@ func TestReferenceTransaction(t *testing.T) {
 		{name: "without the variable", in: "project", command: [][]string{{"switch", "--quiet", "main"}, commit}},
 		{name: "another repo", in: "other", inSession: true, command: [][]string{commit}},
 		{name: "a clone", in: "elsewhere", inSession: true, command: [][]string{{"clone", "--quiet", "--branch", "main", "<project>", "clone"}}},
+
+		{name: "a commit on main, the project a linked worktree", projectIs: "a linked worktree", in: "project", inSession: true, command: [][]string{{"switch", "--quiet", "main"}, commit}, refused: true, output: "error: main can't be changed in this session\n"},
+		{name: "a tag from inside the linked worktree that is the project", projectIs: "a linked worktree", in: "the project's folder", inSession: true, command: [][]string{{"tag", "v0.1.0"}}, refused: true},
+		{name: "main moved from another linked worktree than the project", projectIs: "a linked worktree", in: "worktree", inSession: true, command: [][]string{{"update-ref", "refs/heads/main", "work"}}, refused: true},
+		{name: "main moved where the git directory lies elsewhere", projectIs: "a repo with its git directory elsewhere", in: "project", inSession: true, command: [][]string{{"update-ref", "refs/heads/main", "work"}}, refused: true},
+		{name: "main moved in a submodule", projectIs: "a submodule", in: "project", inSession: true, command: [][]string{{"update-ref", "refs/heads/main", "work"}}, refused: true},
 
 		{name: "a commit on trunk, the default branch", remoteDefault: "trunk", in: "project", inSession: true, command: [][]string{{"switch", "--quiet", "trunk"}, commit}, refused: true, output: "error: trunk can't be changed in this session\n"},
 		{name: "a commit on trunk from a linked worktree", remoteDefault: "trunk", in: "worktree", inSession: true, command: [][]string{commit}, refused: true},
@@ -74,8 +82,23 @@ func TestReferenceTransaction(t *testing.T) {
 			}
 			project.Git("switch", "--quiet", "-c", "work")
 			project.Commit("feat: work", map[string]string{"work.txt": "work\n"})
+			named := project.Top
+			switch c.projectIs {
+			case "a linked worktree":
+				named = filepath.Join(t.TempDir(), "linked")
+				project.Git("worktree", "add", "--quiet", "--detach", named)
+			case "a repo with its git directory elsewhere":
+				project.Git("init", "--quiet", "--separate-git-dir", filepath.Join(t.TempDir(), "weather.git"))
+			case "a submodule":
+				above := filepath.Dir(project.Top)
+				gittest.Run(t, above, "git", "init", "--quiet")
+				gittest.Run(t, above, "git", "submodule", "--quiet", "add", project.Top, "weather")
+				gittest.Run(t, above, "git", "submodule", "--quiet", "absorbgitdirs")
+			}
 			folder := project.Top
 			switch c.in {
+			case "the project's folder":
+				folder = named
 			case "worktree":
 				folder = filepath.Join(t.TempDir(), "on-trunk")
 				project.Git("worktree", "add", "--quiet", folder, "trunk")
@@ -88,7 +111,7 @@ func TestReferenceTransaction(t *testing.T) {
 				folder = t.TempDir()
 			}
 			if c.inSession {
-				t.Setenv(hooks.ProjectVariable, project.Top)
+				t.Setenv(hooks.ProjectVariable, named)
 			}
 			ok := true
 			var text string
@@ -116,5 +139,57 @@ func TestReferenceTransaction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectUnknown(t *testing.T) {
+	for _, c := range []struct{ name, reason string }{
+		{"a missing folder", "cannot change to"},
+		{"a folder without a repo", "not a git repository"},
+		{"a command in a repo that git can't read", "unreadable"},
+	} {
+		for _, in := range []string{"project", "other"} {
+			t.Run(c.name+", in "+in, func(t *testing.T) {
+				project := setup(t, "")
+				repo := project
+				if in == "other" {
+					repo = gittest.New(t, "other")
+					repo.Commit("feat: start", nil)
+				}
+				named := filepath.Join(t.TempDir(), "weather")
+				switch c.name {
+				case "a folder without a repo":
+					gittest.Write(t, filepath.Join(named, "README.md"), "# weather\n")
+				case "a command in a repo that git can't read":
+					named = project.Top
+					real, err := exec.LookPath("git")
+					if err != nil {
+						t.Fatal(err)
+					}
+					// the call for the project's folder starts with -C, so that one still answers
+					gittest.StandIn(t, "git", `case "$*" in rev-parse*--git-common-dir) echo unreadable >&2; exit 1 ;; esac
+exec `+real+` "$@"`)
+					// git puts this folder in front of PATH for a hook
+					standIn, _ := exec.LookPath("git")
+					t.Setenv("GIT_EXEC_PATH", filepath.Dir(standIn))
+				}
+				t.Setenv(hooks.ProjectVariable, named)
+				before := repo.State("")
+				for _, command := range [][]string{{"update-ref", "-d", "refs/heads/main"}, {"tag", "v0.1.0"}} {
+					text, ok := gitWithHooks(t, repo.Top, command...)
+					if ok {
+						t.Errorf("git %s wasn't refused", command[0])
+					}
+					gittest.ContainsWrapped(t, text, "error: can't tell whether this is the repo of CORTEX_PROJECT: git ")
+					gittest.Contains(t, text, c.reason)
+				}
+				if after := repo.State(""); after != before {
+					t.Errorf("before:\n%s\nafter:\n%s", before, after)
+				}
+				if text, ok := gitWithHooks(t, repo.Top, "switch", "--quiet", "-c", "work"); !ok {
+					t.Errorf("another branch was refused:\n%s", text)
+				}
+			})
+		}
 	}
 }

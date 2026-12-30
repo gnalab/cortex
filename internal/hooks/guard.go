@@ -3,9 +3,9 @@ package hooks
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -49,7 +49,15 @@ func guard(p *output.Printer, state string, input io.Reader) int {
 			followed = append(followed, git.ShortName(update.ref))
 		}
 	}
-	if len(guarded)+len(followed) == 0 || !runsInProject(project) {
+	if len(guarded)+len(followed) == 0 {
+		return 0
+	}
+	inProject, err := runsInProject(project)
+	if err != nil {
+		p.Error(fmt.Errorf("can't tell whether this is the repo of %s: %w", ProjectVariable, err))
+		return 1
+	}
+	if !inProject {
 		return 0
 	}
 	switch {
@@ -74,11 +82,11 @@ func (u update) mayTouchGuarded() bool {
 		strings.HasPrefix(u.ref, git.TrackingRef(""))
 }
 
-func runsInProject(project string) bool {
+func runsInProject(project string) (bool, error) {
 	here, err := git.CommonDirHere()
 	if err != nil {
-		return false
+		return false, err
 	}
-	guarded, err := filepath.EvalSymlinks(filepath.Join(project, ".git"))
-	return err == nil && here == guarded
+	guarded, err := git.CommonDirOf(project)
+	return here == guarded, err
 }
