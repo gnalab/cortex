@@ -18,11 +18,10 @@ import (
 	"cortex/internal/process"
 )
 
-// runs a line for the shell with a time limit
-const limited = "limited"
+const limitedShell = "limited"
 
 func TestMain(m *testing.M) {
-	gittest.Main(m, limited, func(p *output.Printer, arguments []string) int {
+	gittest.Main(m, limitedShell, func(p *output.Printer, arguments []string) int {
 		// long enough to see whether the command goes on after an interrupt
 		process.OnInterrupt(func() { time.Sleep(300 * time.Millisecond) })
 		text, err := process.Command{TimeLimit: 20 * time.Second}.Output("sh", "-c", arguments[0])
@@ -73,7 +72,7 @@ func TestTimeLimit(t *testing.T) {
 		text, _, ended := gittest.Interrupt(t, func(string) bool {
 			_, err := os.Stat(ready)
 			return err == nil
-		}, signal, limited, hold+"{ sleep 4; echo stayed >&9; } & touch "+ready+"; sleep 30")
+		}, signal, limitedShell, hold+"{ sleep 4; echo stayed >&9; } & touch "+ready+"; sleep 30")
 		if !ended.Signaled() || ended.Signal() != signal || text != "" {
 			t.Errorf("%v: ended with %v:\n%s", signal, ended, text)
 		}
@@ -84,7 +83,7 @@ func TestTimeLimit(t *testing.T) {
 		t.Errorf("a program that isn't there: %v", err)
 	}
 	t.Setenv("GPG_TTY", "/dev/tty")
-	if text := inTerminal(t, limited, `if read answer < "${GPG_TTY-/dev/tty}"; then echo asked; else echo "no terminal $GPG_TTY."; fi`); !strings.Contains(text, "no terminal .\r\n<nil>") {
+	if text := inTerminal(t, limitedShell, `if read answer < "${GPG_TTY-/dev/tty}"; then echo asked; else echo "no terminal $GPG_TTY."; fi`); !strings.Contains(text, "no terminal .\r\n<nil>") {
 		t.Errorf("in a terminal:\n%s", text)
 	}
 }

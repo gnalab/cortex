@@ -107,7 +107,7 @@ func (m *proposing) send(s *sending) error {
 		}
 	}
 	if m.api != nil {
-		if err := m.pullRequest(s, pushed); !m.goesOnWithout(err) {
+		if err := m.pullRequest(s, pushed); !m.goesOnWithoutAPI(err) {
 			return err
 		}
 	}

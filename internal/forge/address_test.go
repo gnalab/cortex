@@ -27,8 +27,7 @@ hangs) sleep 20 & sleep 20 ;;
 esac`)
 	const own = "https://me:a-password@git.example.org:8443/forge/"
 	for _, c := range []struct {
-		address, forgeURL string
-		// the page is empty for an unknown forge
+		address, forgeURL    string
 		host, fullName, page string
 		atForgeURL, asksSSH  bool
 	}{

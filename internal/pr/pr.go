@@ -94,8 +94,7 @@ type proposing struct {
 	signs                  bool
 	targetPlace, pushPlace place
 	origin                 forge.Location
-	// as git has it
-	originAddress string
+	originAddress          string
 	// nil without one, and noForge says why
 	api                  *forge.API
 	noForge              string
@@ -109,8 +108,7 @@ type sending struct {
 	// each empty without one; theirs is the last commit of someone else's pull request
 	local, remoteCommit, outgoing, theirs string
 	// it has a merge commit: a rebase or a new signature would give what that brought new hashes, or lose changes in it
-	asIs bool
-	// the rebase applies commits again that the target branch had taken
+	asIs      bool
 	reapplies bool
 	open      *forge.Pull
 	words     message

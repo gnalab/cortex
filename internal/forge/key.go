@@ -12,8 +12,7 @@ import (
 
 type Key struct {
 	user, secret string
-	// errors name it instead of the key; "" for one from git
-	setting string
+	setting      string
 }
 
 func ReadToken(file, setting string) (Key, error) {
@@ -25,13 +24,12 @@ func ReadToken(file, setting string) (Key, error) {
 	return Key{secret: secret, setting: setting}, nil
 }
 
-// address is the repo's as git has it; false if git has no key
-func KeyFromGit(repo *git.Repo, at Location, address string) (Key, bool) {
-	// a user name in it tells a helper with two accounts which one; over SSH everybody is git
-	if !strings.HasPrefix(address, "https://") {
-		address = at.page() + ".git"
+func KeyFromGit(repo *git.Repo, at Location, originAddress string) (Key, bool) {
+	// a user name in the address tells a helper with two accounts which one; over SSH everybody is git
+	if !strings.HasPrefix(originAddress, "https://") {
+		originAddress = at.page() + ".git"
 	}
-	user, password, found := repo.Credential(address)
+	user, password, found := repo.Credential(originAddress)
 	return Key{user: user, secret: password}, found
 }
 

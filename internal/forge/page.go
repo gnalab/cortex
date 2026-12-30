@@ -24,7 +24,7 @@ func (l Location) RequestPage(target, branch string) string {
 
 func (l Location) page() string {
 	// Locate has parsed it, and it may hold a password
-	address, _ := url.Parse(l.address)
+	address, _ := url.Parse(l.forgeAddress)
 	return withoutQuery(address) + "/" + escaped(l.FullName)
 }
 

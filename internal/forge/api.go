@@ -15,7 +15,6 @@ import (
 	"cortex/internal/git"
 )
 
-// where the API of a known host is; a variable, so that a test can point it at a stand-in
 var APIs = map[string]string{codebergHost: "https://codeberg.org/api/v1", gitHubHost: "https://api.github.com"}
 
 type API struct {
@@ -52,7 +51,7 @@ type Repo struct {
 func NewAPI(repo Location, key Key) *API {
 	base, known := APIs[repo.Host]
 	if !known {
-		base = repo.address + "/api/v1"
+		base = repo.forgeAddress + "/api/v1"
 	}
 	headers := map[string]string{tokenHeader: key.authorization(repo.kind)}
 	if repo.OnGitHub() {
@@ -66,7 +65,7 @@ func NewAPI(repo Location, key Key) *API {
 }
 
 func (a *API) Address(fullName string) string {
-	return a.repo.address + "/" + escaped(fullName) + ".git"
+	return a.repo.forgeAddress + "/" + escaped(fullName) + ".git"
 }
 
 // why a key from git doesn't get a pull request opened or updated; nobody set it for cortex, so it is no error

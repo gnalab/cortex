@@ -39,7 +39,6 @@ func TestRedirect(t *testing.T) {
 	for _, c := range []struct {
 		name, forgeURL string
 		status         int
-		// FROM is the address of the request
 		location, want string
 	}{
 		{"another port", server.URL, http.StatusMovedPermanently, elsewhere.URL + "/api/v1/repos/owner/climate",

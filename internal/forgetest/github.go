@@ -27,7 +27,6 @@ type GitHub struct {
 	pulls     map[int]forge.PullRequest
 }
 
-// for this test, the API of the host is at that address
 func SetAPI(t *testing.T, host, address string) {
 	t.Helper()
 	former := forge.APIs[host]

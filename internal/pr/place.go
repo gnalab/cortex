@@ -52,7 +52,7 @@ func (m *proposing) findAPI() error {
 	}
 	forks, address := m.session && m.Settings.Session.Fork, m.Settings.Forge.URL
 	switch {
-	case forks && m.origin.WithoutForks():
+	case forks && m.origin.WithoutSessionFork():
 		return errors.New("session.fork doesn't work on " + m.origin.Host)
 	case m.origin.WithoutClient():
 		m.noForge = "cortex doesn't open pull requests on " + m.origin.Host + " yet"
@@ -94,8 +94,7 @@ func (m *proposing) useKey(key forge.Key) {
 	m.pushPlace.fullName = m.origin.FullName
 }
 
-// true if the push and the link are left
-func (m *proposing) goesOnWithout(err error) bool {
+func (m *proposing) goesOnWithoutAPI(err error) bool {
 	var unusable forge.Unusable
 	if !errors.As(err, &unusable) {
 		return false
@@ -137,7 +136,7 @@ func (m *proposing) findAtPushPlace(s *sending) error {
 		return nil
 	}
 	pulls, err := m.api.OpenPulls(m.target, m.pushPlace.fullName, s.branch)
-	if m.goesOnWithout(err) {
+	if m.goesOnWithoutAPI(err) {
 		return nil
 	}
 	if err != nil {

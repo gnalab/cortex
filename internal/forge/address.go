@@ -33,8 +33,8 @@ var hostsForSSH = map[string]string{"ssh.github.com": gitHubHost, "altssh.gitlab
 
 type Location struct {
 	kind kind
-	// of the forge, "" if it is unknown
-	address string
+	// "" if the forge is unknown
+	forgeAddress string
 	// a repo on this machine has no host
 	Host, FullName string
 	AtForgeURL     bool
@@ -55,7 +55,7 @@ func Locate(forgeURL, address string) Location {
 	case host == "" || len(parts) < 2:
 		return l
 	case known == gitLab, known != unknown && len(parts) == 2:
-		l.kind, l.address = known, "https://"+host
+		l.kind, l.forgeAddress = known, "https://"+host
 	case known == unknown && host == forgeHost:
 		// the forge may lie below a path
 		l.kind, l.FullName = forgejo, strings.Join(parts[len(parts)-2:], "/")
@@ -64,7 +64,7 @@ func Locate(forgeURL, address string) Location {
 	}
 	// the host alone decides, whatever the user, the port and the protocol
 	if host == forgeHost {
-		l.AtForgeURL, l.address = true, strings.TrimSuffix(forgeURL, "/")
+		l.AtForgeURL, l.forgeAddress = true, strings.TrimSuffix(forgeURL, "/")
 	}
 	return l
 }
@@ -115,9 +115,8 @@ func (l Location) WithoutClient() bool {
 	return l.kind == gitLab
 }
 
-// a known forge where cortex doesn't look for a session's fork
-func (l Location) WithoutForks() bool {
-	return l.kind == gitHub || l.kind == gitLab
+func (l Location) WithoutSessionFork() bool {
+	return l.OnGitHub() || l.WithoutClient()
 }
 
 func (l Location) OnGitHub() bool {

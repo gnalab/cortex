@@ -106,20 +106,18 @@ func (s *scene) commitOnRemote(message string, files map[string]string) {
 	s.repo.CommitOnRemote(s.remote, message, files)
 }
 
-// each step is a git command on main, which goes to the remote; the branch is checked out again afterwards
-func (s *scene) onMain(steps ...[]string) {
+func (s *scene) pushToMain(commands ...[]string) {
 	s.t.Helper()
 	s.repo.Git("switch", "--quiet", "main")
 	s.repo.Git("pull", "--quiet", s.remote, "main")
-	for _, step := range steps {
-		s.repo.Git(step...)
+	for _, command := range commands {
+		s.repo.Git(command...)
 	}
 	s.repo.Git("push", "--quiet", s.remote, "main")
 	s.repo.Git("switch", "--quiet", branch)
 }
 
-// what is printed for commits that main has taken, up to the row of the rebase
-func (s *scene) taken(state string, revisions ...string) string {
+func (s *scene) takenWarningAndRebase(state string, revisions ...string) string {
 	s.t.Helper()
 	text := "\nwarning: commits that main has taken before are " + state + "\n"
 	for _, revision := range revisions {
@@ -129,7 +127,6 @@ func (s *scene) taken(state string, revisions ...string) string {
 	return text + "\nok      rebase"
 }
 
-// the commits that the branch has on the remote and main doesn't, oldest first
 func (s *scene) goesOut(subjects ...string) {
 	s.t.Helper()
 	there := gittest.Run(s.t, s.remote, "git", "log", "--reverse", "--format=%s", "main.."+branch)
@@ -160,14 +157,13 @@ type failure struct {
 	reason string
 }
 
-// origin is on the host, and git has a key for it
 func (s *scene) withKeyFromGit(host, query string, failures []failure) {
 	s.t.Helper()
 	s.startBranch()
 	origin := s.forgejo.At(host)
 	s.repo.Git("remote", "set-url", "origin", origin)
 	s.setTable("forge", "")
-	helper, asked := forgetest.Helper(s.t, "owner")
+	helper, asked := forgetest.CredentialHelper(s.t, "owner")
 	s.repo.Git("config", "--global", "credential.https://"+host+".helper", helper)
 	called := filepath.Join(s.t.TempDir(), "called")
 	git, err := exec.LookPath("git")
@@ -183,16 +179,16 @@ func (s *scene) withKeyFromGit(host, query string, failures []failure) {
 		for i, failure := range failures {
 			gittest.Write(s.t, file, fmt.Sprintf("Show %d days\n", i))
 			s.repo.Commit("docs: a note", nil)
-			s.forgejo.Fails = map[string]forgetest.Failure{method: failure.Failure}
+			s.forgejo.FailsByMethod = map[string]forgetest.Failure{method: failure.Failure}
 			text := s.succeeds("", append([]string{"--yes"}, arguments...), "ok      push     "+branch+", not signed\nskipped pr       "+page)
 			if !strings.HasSuffix(text, failure.reason+"\n") {
 				s.t.Errorf("%s %+v:\n%s", method, failure, text)
 			}
 		}
-		s.forgejo.Fails = nil
+		s.forgejo.FailsByMethod = nil
 	}
 	fail("GET")
-	s.forgejo.Fails = map[string]forgetest.Failure{"GET": failures[0].Failure}
+	s.forgejo.FailsByMethod = map[string]forgetest.Failure{"GET": failures[0].Failure}
 	s.repo.Commit("docs: a note", nil)
 	s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "skipped pr       "+host+" refused the key from git\n"), "open it at")
 	fail("POST")
@@ -214,12 +210,12 @@ func (s *scene) withKeyFromGit(host, query string, failures []failure) {
 	os.Remove(asked)
 	s.setTable("forge", fmt.Sprintf("url = \"https://%s\"\ntoken_file = %q", host, s.forgejo.TokenFile))
 	s.changesNothing(0, "", nil, "/pulls/1, unchanged\n")
-	s.forgejo.Fails = map[string]forgetest.Failure{"GET": failures[0].Failure}
+	s.forgejo.FailsByMethod = map[string]forgetest.Failure{"GET": failures[0].Failure}
 	s.changesNothing(1, "", nil, "error: the forge refused the token (forge.token_file)\n")
-	s.forgejo.Fails = map[string]forgetest.Failure{"GET": {Status: 403, Body: `{"message":"not this one"}`}}
+	s.forgejo.FailsByMethod = map[string]forgetest.Failure{"GET": {Status: 403, Body: `{"message":"not this one"}`}}
 	gittest.ContainsWrapped(s.t, s.changesNothing(1, "", nil), "error: GET /repos/owner/weather/pulls?", " returned 403: not this one\n")
 	// and a session is never given the user's own
-	s.forgejo.Fails = nil
+	s.forgejo.FailsByMethod = nil
 	s.setTable("forge", "")
 	s.setTable("session", fmt.Sprintf("token_file = %q", s.forgejo.TokenFile))
 	s.t.Setenv(hooks.ProjectVariable, s.repo.Top)
@@ -418,13 +414,13 @@ func TestPr(t *testing.T) {
 			name: "what fails after the push: the forge refuses the pull request, or git refuses to move the branch, whose files go back",
 			run: func(s *scene) {
 				s.startBranch()
-				s.forgejo.Fails = map[string]forgetest.Failure{"POST": {Status: 422, Body: `{"message":"not this one"}`}}
+				s.forgejo.FailsByMethod = map[string]forgetest.Failure{"POST": {Status: 422, Body: `{"message":"not this one"}`}}
 				text, code := s.run("", "--yes")
 				gittest.Contains(s.t, text, "ok      push     "+branch+", not signed\n\nerror: POST /repos/owner/weather/pulls returned 422: not this one\n")
 				if code != 1 {
 					s.t.Errorf("exit %d:\n%s", code, text)
 				}
-				s.forgejo.Fails = nil
+				s.forgejo.FailsByMethod = nil
 				s.succeeds("y\n", nil, "skipped push     already up to date\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
 
 				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
@@ -464,10 +460,10 @@ func TestPr(t *testing.T) {
 			run: func(s *scene) {
 				s.startBranch()
 				s.repo.Commit("fix(view): two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
-				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"},
+				s.pushToMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"},
 					[]string{"cherry-pick", branch + "~2", branch + "~1", branch}, []string{"revert", "--no-edit", "HEAD", "HEAD~2"})
 				// main still has the one between them
-				again := s.taken("applied again", branch+"~2", branch)
+				again := s.takenWarningAndRebase("applied again", branch+"~2", branch)
 				typed := "git rebase --reapply-cherry-picks origin/main " + branch
 				s.changesNothing(0, "", []string{"--dry-run"}, "-> main, 3 commits\n"+again, "\n  "+typed+"\n")
 				s.repo.Git("branch", "typed", branch)
@@ -486,11 +482,11 @@ func TestPr(t *testing.T) {
 				s.startBranch()
 				s.repo.Commit("fix(view): two", map[string]string{"forecast.txt": "one\n2\nthree\n"})
 				s.repo.Git("commit", "--quiet", "--allow-empty", "-m", "chore: empty")
-				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "chore: empty on main"}, []string{"cherry-pick", branch + "~2"})
+				s.pushToMain([]string{"commit", "--quiet", "--allow-empty", "-m", "chore: empty on main"}, []string{"cherry-pick", branch + "~2"})
 				s.lacks(s.changesNothing(0, "", []string{"--dry-run"}, "ok      rebase   onto origin/main\n"), "warning")
 
-				leftOut := s.taken("left out", branch+"~3", branch+"~2", branch+"~1")
-				s.onMain([]string{"cherry-pick", branch + "~3", branch + "~1"})
+				leftOut := s.takenWarningAndRebase("left out", branch+"~3", branch+"~2", branch+"~1")
+				s.pushToMain([]string{"cherry-pick", branch + "~3", branch + "~1"})
 				s.changesNothing(0, "", []string{"--dry-run"}, leftOut, "\n  git rebase origin/main "+branch+"\n")
 				s.commitOnRemote("docs: by the hour", map[string]string{"forecast.txt": "one\nby the hour\nthree\n"})
 				s.changesNothing(0, "", []string{"--dry-run"}, leftOut, "\n  git rebase origin/main "+branch+"\n")
@@ -503,10 +499,10 @@ func TestPr(t *testing.T) {
 			run: func(s *scene) {
 				s.startBranch()
 				s.repo.Commit("docs: five days", map[string]string{"README.md": "weather, five days\n"})
-				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch + "~2"},
+				s.pushToMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch + "~2"},
 					[]string{"revert", "--no-edit", "HEAD"})
 				s.commitOnRemote("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
-				s.changesNothing(1, "", []string{"--yes"}, strings.TrimSuffix(s.taken("left out", branch+"~2"), "\nok      rebase")+
+				s.changesNothing(1, "", []string{"--yes"}, strings.TrimSuffix(s.takenWarningAndRebase("left out", branch+"~2"), "\nok      rebase")+
 					"error: "+branch+" conflicts with main in README.md\nhint:  git rebase origin/main\n")
 			},
 		},
@@ -516,9 +512,9 @@ func TestPr(t *testing.T) {
 				s.repo.Git("branch", branch, s.repo.CommitOn("main", "feat: a submodule",
 					map[string]string{"sub": gittest.Gitlink(s.repo.Git("rev-parse", "main"))}))
 				s.repo.Git("config", "--global", "diff.ignoreSubmodules", "all")
-				s.onMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch},
+				s.pushToMain([]string{"commit", "--quiet", "--allow-empty", "-m", "docs: other"}, []string{"cherry-pick", branch},
 					[]string{"revert", "--no-edit", "HEAD"})
-				s.succeeds("", []string{"--yes"}, s.taken("applied again", branch))
+				s.succeeds("", []string{"--yes"}, s.takenWarningAndRebase("applied again", branch))
 				s.goesOut("feat: a submodule")
 			},
 		},
@@ -980,7 +976,7 @@ func TestPr(t *testing.T) {
 						"                 Validation Failed: head invalid"},
 					{forgetest.Failure{}, "github.com doesn't answer"},
 				})
-				if asked := s.forgejo.Asked; asked.Get("head") != "owner:"+branch || asked.Get("per_page") != "50" {
+				if asked := s.forgejo.LastListQuery; asked.Get("head") != "owner:"+branch || asked.Get("per_page") != "50" {
 					s.t.Errorf("the list was asked with %v", asked)
 				}
 				s.changesNothing(1, "", []string{"14"}, "error: origin is on GitHub, so #14 can be merged there\n")

@@ -37,14 +37,12 @@ type Forgejo struct {
 	formerName     string
 	remotes        map[string]string
 	URL, TokenFile string
-	// by the method of the request
-	Fails map[string]Failure
-	// what the last list of pull requests was asked for
-	Asked  url.Values
-	gitHub bool
-	mutex  sync.Mutex
-	pulls  []*forge.Pull
-	writes int
+	FailsByMethod  map[string]Failure
+	LastListQuery  url.Values
+	gitHub         bool
+	mutex          sync.Mutex
+	pulls          []*forge.Pull
+	writes         int
 }
 
 func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
@@ -70,7 +68,7 @@ func NewForgejo(t *testing.T, owner, repo, remote string) *Forgejo {
 		if r.Method != http.MethodGet {
 			f.writes++
 		}
-		if failure, fails := f.Fails[r.Method]; fails {
+		if failure, fails := f.FailsByMethod[r.Method]; fails {
 			if failure.Status == 0 {
 				panic(http.ErrAbortHandler)
 			}
@@ -140,14 +138,13 @@ func (f *Forgejo) At(host string) string {
 	return SSH(f.t, host, f.fullName, f.remote)
 }
 
-// a credential helper of git's with the token of an account, and the file where it writes down what it is asked
-func Helper(t *testing.T, account string) (helper, asked string) {
+func CredentialHelper(t *testing.T, account string) (helper, askedFile string) {
 	t.Helper()
 	folder := t.TempDir()
-	helper, asked = filepath.Join(folder, "helper"), filepath.Join(folder, "asked")
+	helper, askedFile = filepath.Join(folder, "helper"), filepath.Join(folder, "asked")
 	gittest.Script(t, helper, fmt.Sprintf("test \"$1\" = get || exit\ncat >> %q\nprintf 'username=%s\\npassword=%s\\n'",
-		asked, account, TokenPrefix+account))
-	return helper, asked
+		askedFile, account, TokenPrefix+account))
+	return helper, askedFile
 }
 
 func (f *Forgejo) Fork(account string) (remote, tokenFile string) {
@@ -268,8 +265,8 @@ func (f *Forgejo) WriteCount() int {
 func (f *Forgejo) list(w http.ResponseWriter, r *http.Request) {
 	f.followBranches()
 	var open []forge.Pull
-	f.Asked = r.URL.Query()
-	head := f.Asked.Get("head")
+	f.LastListQuery = r.URL.Query()
+	head := f.LastListQuery.Get("head")
 	for _, pull := range f.pulls {
 		// GitHub ignores a head without an account
 		other := f.gitHub && strings.Contains(head, ":") && head != path.Dir(pull.Head.Repo.FullName)+":"+pull.Head.Ref

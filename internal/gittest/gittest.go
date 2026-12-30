@@ -104,7 +104,6 @@ func Script(t *testing.T, path, script string) {
 	}
 }
 
-// gitDir is .git in a repo with files, and the repo itself in a bare one
 func Hook(t *testing.T, gitDir, name, command string) {
 	t.Helper()
 	Script(t, filepath.Join(gitDir, "hooks", name), command)
