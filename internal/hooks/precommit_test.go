@@ -241,6 +241,18 @@ func TestPreCommit(t *testing.T) {
 			output:  []string{"README.md:4: U+2014 \"\u2014\" is a special character"},
 		},
 		{
+			name:     "an em dash that the markdown has already, with commit.plain",
+			settings: "[commit]\nplain = true\n",
+			prepare: func(t *testing.T, repo *gittest.Repo) string {
+				repo.Commit("docs: weather", map[string]string{"README.md": "sunny \u2014 warm\n"})
+				repo.Write(map[string]string{"README.md": "sunny \u2014 warm\nand dry\n"})
+				repo.Git("add", "--all")
+				return repo.Top
+			},
+			commit: []string{"commit", "-m", "docs: dry"},
+			files:  map[string]string{"README.md": "sunny \u2014 warm\nand dry\n"},
+		},
+		{
 			name:     "über and keyboard signs in markdown with commit.plain",
 			settings: "[commit]\nplain = true\n",
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
@@ -252,16 +264,17 @@ func TestPreCommit(t *testing.T) {
 			files:  map[string]string{"README.md": "# weather\n\nüber Nacht, 20 °C, € 5, § 3\n"},
 		},
 		{
-			name: "an instruction file added, with the memory elsewhere",
+			name: "instruction files added, with the memory elsewhere",
 			prepare: func(t *testing.T, repo *gittest.Repo) string {
 				memoryElsewhere(t)
-				repo.Write(map[string]string{"CLAUDE.md": "# weather\n"})
+				repo.Write(map[string]string{"AGENTS.md": "# weather\n", "CLAUDE.md": "# weather\n"})
 				repo.Git("add", "--all")
 				return repo.Top
 			},
 			commit:  []string{"commit", "-m", "docs: memory"},
 			refused: true,
-			output:  []string{"CLAUDE.md belongs in the memory,", "\nhint:  git restore --staged CLAUDE.md\n"},
+			output: []string{"AGENTS.md belongs in the memory,", "CLAUDE.md belongs in the memory,",
+				"\nhint:  git restore --staged CLAUDE.md\n"},
 		},
 		{
 			name: "a file in .claude changed, with the memory elsewhere",

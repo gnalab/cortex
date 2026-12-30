@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"strconv"
 
 	"cortex/internal/forge"
@@ -30,7 +29,7 @@ const help = "usage: " + usage + `
 Brings a branch up to date, runs the checks, pushes it, and opens or updates its pull request.
 
   <branch>        default: the current one
-  <number>        a pull request by someone else: shows it, always asks, and opens yours with it
+  <number>        a pull request by someone else: shows it, always asks, and opens it on the forge
   --text <file>   its title and text, written like a commit message
                   default: those of the first commit; an open one keeps its own
   --yes           doesn't ask; not with a number
@@ -39,7 +38,6 @@ Brings a branch up to date, runs the checks, pushes it, and opens or updates its
 // Run is cortex pr in the current repo.
 func Run(p *output.Printer, arguments []string) int {
 	options := flag.NewFlagSet(Name, flag.ContinueOnError)
-	options.SetOutput(io.Discard)
 	file := ""
 	options.Func("text", "", func(value string) error {
 		if value == "" {
@@ -50,9 +48,8 @@ func Run(p *output.Printer, arguments []string) int {
 	})
 	yes := options.Bool("yes", false, "")
 	dryRun := options.Bool("dry-run", false, "")
-	names, err := way.Parse(options, arguments)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(p.Out, help)
+	names, helped, err := p.Parse(options, arguments, help)
+	if helped {
 		return 0
 	}
 	name := ""

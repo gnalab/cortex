@@ -37,6 +37,9 @@ func NewGitHub(t *testing.T, owner, repo string) *GitHub {
 	gittest.Run(t, address, "git", "init", "--quiet", "--bare", g.Repo)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/"+owner+"/"+repo+"/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("GitHub got a token")
+		}
 		var number int
 		fmt.Sscan(r.PathValue("number"), &number)
 		g.mutex.Lock()

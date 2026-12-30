@@ -59,8 +59,8 @@ func TestCommitMessage(t *testing.T) {
 			message: "feat: sunny \u2014 warm", mistaken: true, refused: true, output: strings.Replace(warned, "origin/main", "HEAD", 1) + "error: the message, line 1: U+2014",
 		},
 		{
-			name: "über and keyboard signs with commit.plain", settings: "plain = true\n",
-			message: "feat: über Nacht, 20 °C, € 5, § 3",
+			name: "letters, combining marks and digits of any script and keyboard signs with commit.plain", settings: "plain = true\n",
+			message: "feat: über Nacht, 20 °C, € 5, § 3\n\n\te\u0301 \u0939\u093f \u0969",
 		},
 		{
 			name: "with -v, an em dash only in the diff", settings: "plain = true\n",

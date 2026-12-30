@@ -78,7 +78,8 @@ func TestOutput(t *testing.T) {
 		code                        int
 	}{
 		{
-			name: "the owner's example of a review: the time at the end of its row, the issues listed, the second column cut",
+			name:  "the owner's example of a review: the time at the end of its row, the issues listed, the second column cut, also in a wider terminal",
+			width: 200,
 			print: func(p *Printer, wait func(time.Duration)) {
 				p.Head("weather", "v0.1.0 .. main, 6 commits")
 				step := p.Start("review", "medium")
@@ -269,6 +270,21 @@ run.sh  +0 -0, mode 100644 -> 100755
 			code:  1,
 		},
 		{
+			name:   "Enter is no, and so is anything but y and yes",
+			answer: "\nyep\nYES\n",
+			print: func(p *Printer, wait func(time.Duration)) {
+				for _, action := range []string{"Open", "Update", "Push"} {
+					if p.Ask(action) {
+						p.Ok("push", action)
+					}
+				}
+			},
+			plain: "Open? [y/N] Aborted.\n\nUpdate? [y/N] Aborted.\n\nPush? [y/N] \nok      push     Push\n",
+			color: "\x1b[34mOpen? [y/N]\x1b[0m Aborted.\n\n\x1b[34mUpdate? [y/N]\x1b[0m Aborted.\n\n\x1b[34mPush? [y/N]\x1b[0m \n" +
+				"\x1b[32mok\x1b[0m      push     Push\n",
+			code: 1,
+		},
+		{
 			name:   "a y through a pipe is no: the question is shown, not asked",
 			answer: "y\n",
 			piped:  true,
@@ -287,7 +303,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				p.Error(exists{"weather"})
 				p.Error(&process.Error{Command: "git fetch --quiet origin", Code: 128,
 					Stderr: "fatal: '/nonexistent/origin.git' does not appear to be a git repository\r\n" +
-						"fatal: Could not read from remote repository.\n\nPlease make sure\r50 %\x07"})
+						"fatal: Could not read from remote repository.\n\nPlease make sure\r50\t%\x07\xe9"})
 				p.Error(UsageError("check takes no arguments", "cortex check"))
 				p.Warning("signing failed, the commits go out unsigned", "error: no such key")
 			},
@@ -297,7 +313,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  fatal: Could not read from remote repository.\n" +
 				"\n" +
 				"  Please make sure\n" +
-				"  50 %\\x07\n" +
+				"  50\t%\\x07\\xe9\n" +
 				"error: check takes no arguments\nusage: cortex check\n" +
 				"warning: signing failed, the commits go out unsigned\n  error: no such key\n",
 			colorErr: "\x1b[31merror:\x1b[0m weather is a repository already\nhint:  open it with: cortex open weather\n" +
@@ -306,7 +322,7 @@ run.sh  +0 -0, mode 100644 -> 100755
 				"  fatal: Could not read from remote repository.\n" +
 				"\n" +
 				"  Please make sure\n" +
-				"  50 %\\x07\n" +
+				"  50\t%\\x07\\xe9\n" +
 				"\x1b[31merror:\x1b[0m check takes no arguments\nusage: cortex check\n" +
 				"\x1b[33mwarning:\x1b[0m signing failed, the commits go out unsigned\n  error: no such key\n",
 			code: 2,
@@ -315,6 +331,9 @@ run.sh  +0 -0, mode 100644 -> 100755
 			name:  "no line wider than the terminal: a row, a line and an error wrap with their indentation, and a command goes on after a backslash, whole words and all",
 			width: 40,
 			print: func(p *Printer, wait func(time.Duration)) {
+				step := p.Start("checks", "")
+				wait(12 * time.Second)
+				step.Failed("1 failed, 6 passed")
 				p.Ok("push", "pull request #7 of the branch review/2026-12-28")
 				p.Line("12 files changed, 240 insertions, 31 deletions")
 				p.Raw("0123456789012345678901234567890123456789abc")
@@ -324,7 +343,9 @@ run.sh  +0 -0, mode 100644 -> 100755
 				p.Error(Problem("forecast-view conflicts with main in src/view.go", "rebase the branch, then run cortex pr again"))
 				p.Error(CommandProblem("main moved on", "git -C '/home/name/my projects' merge origin/main && git -C /home/name/b status"))
 			},
-			plain: `ok      push     pull request #7 of the
+			plain: `failed  checks   1 failed, 6
+                 passed             12 s
+ok      push     pull request #7 of the
                  branch
                  review/2026-12-28
 
@@ -344,7 +365,10 @@ run.sh  +0 -0, mode 100644 -> 100755
   a\ file\ with\ some\ more\ spaces \
   another\ one\\ last
 `,
-			color: "\x1b[32mok\x1b[0m      push     pull request #7 of the\n" +
+			color: "\x1b[33m...\x1b[0m     checks                       0 s\r\x1b[2K" +
+				"\x1b[31mfailed\x1b[0m  checks   1 failed, 6\n" +
+				"                 passed             12 s\n" +
+				"\x1b[32mok\x1b[0m      push     pull request #7 of the\n" +
 				"                 branch\n" +
 				"                 review/2026-12-28\n" +
 				"\n" +
@@ -391,4 +415,24 @@ run.sh  +0 -0, mode 100644 -> 100755
 			})
 		}
 	}
+	t.Run("a running step counts its seconds", func(t *testing.T) {
+		var out bytes.Buffer
+		now := time.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC)
+		p := &Printer{Out: &out, Terminal: true, clock: func() time.Time { return now }}
+		step := p.Start("checks", "")
+		p.mutex.Lock()
+		now = now.Add(8 * time.Second)
+		p.mutex.Unlock()
+		shown := func() string {
+			p.mutex.Lock()
+			defer p.mutex.Unlock()
+			return out.String()
+		}
+		for start := time.Now(); !strings.HasSuffix(shown(), " 8 s"); time.Sleep(tick / 10) {
+			if time.Since(start) > 10*tick {
+				t.Fatalf("got %q", shown())
+			}
+		}
+		step.End()
+	})
 }

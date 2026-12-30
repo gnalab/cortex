@@ -4,6 +4,7 @@ package check
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,10 +25,21 @@ const (
 	keysStep = "keys"
 )
 
+const usage = "cortex check"
+
+const help = "usage: " + usage + `
+
+Runs the repo's checks and searches the unpushed commits for keys.
+Ends with 1 if a check fails or a key is found.`
+
 // Run is cortex check in the current repo.
 func Run(p *output.Printer, arguments []string) int {
-	if len(arguments) > 0 {
-		p.Error(output.UsageError("check takes no arguments", "cortex check"))
+	rest, helped, err := p.Parse(flag.NewFlagSet(Name, flag.ContinueOnError), arguments, help)
+	if helped {
+		return 0
+	}
+	if err != nil || len(rest) > 0 {
+		p.Error(output.UsageError("check takes no arguments", usage))
 		return p.Code()
 	}
 	repo, err := git.Here()

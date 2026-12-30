@@ -5,8 +5,6 @@ package review
 import (
 	"errors"
 	"flag"
-	"fmt"
-	"io"
 	"strings"
 
 	"cortex/internal/git"
@@ -24,6 +22,7 @@ var help = "usage: " + usage + `
 
 Has Claude review the current branch, or everything on the default branch since a tag or commit.
 Ends with 1 if there are issues.
+review.command gets the command line of the review as one argument, for sh -c.
 
   <since>           a tag or commit
   --depth <depth>   ` + output.List(settings.Depths, "or") + `; default: review.depth
@@ -32,12 +31,10 @@ Ends with 1 if there are issues.
 // Run is cortex review in the current repo.
 func Run(p *output.Printer, arguments []string) int {
 	options := flag.NewFlagSet(Name, flag.ContinueOnError)
-	options.SetOutput(io.Discard)
 	depth := options.String("depth", "", "")
 	dryRun := options.Bool("dry-run", false, "")
-	since, err := way.Parse(options, arguments)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(p.Out, help)
+	since, helped, err := p.Parse(options, arguments, help)
+	if helped {
 		return 0
 	}
 	if err != nil || len(since) > 1 {

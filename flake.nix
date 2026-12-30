@@ -1,5 +1,5 @@
 {
-  description = "One command for a repo's sessions, checks and way to main";
+  description = "Command line tool for Claude Code sessions and their pull requests";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

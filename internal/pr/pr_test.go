@@ -574,7 +574,7 @@ func TestPr(t *testing.T) {
 						return strings.Contains(text, at.ready) && (at.ready != "" || err == nil)
 					}, signal, pr.Name)
 					left, _ := os.ReadDir(temporary)
-					if !ended.Signaled() || ended.Signal() != signal || len(left) > 0 || s.state() != before {
+					if !ended.Signaled() || ended.Signal() != signal || len(left) > 0 || !strings.HasSuffix(text, "\n") || s.state() != before {
 						s.t.Errorf("%v: ended with %v, left %v, or something changed:\n%s", signal, ended, left, text)
 					}
 				}
@@ -599,6 +599,7 @@ func TestPr(t *testing.T) {
 					s.t.Helper()
 					text := s.refuses(1, "", []string{"--yes"})
 					gittest.ContainsWrapped(s.t, text, "error: "+branch+" is checked out in "+s.repo.Top+" with changes that would be overwritten\n"+below)
+					s.lacks(text, "checks")
 					return text
 				}
 				s.repo.Write(map[string]string{"README.md": "mine\n", "forecast.txt": "in nobody's way\n"})
@@ -760,10 +761,19 @@ func TestPr(t *testing.T) {
 				s.signing()
 				s.onBranch()
 				s.onMain("docs: by the hour", map[string]string{"README.md": "weather, by the hour\n"})
+				// what git push has on its command line, then what it gets for the forge and for another host
+				given, forge := filepath.Join(s.t.TempDir(), "given"), strings.TrimPrefix(s.forgejo.URL, "http://")
+				s.hook("pre-push", fmt.Sprintf(`{ cat /proc/$PPID/cmdline; for host in %s example.org; do
+					printf 'protocol=http\nhost=%%s\n\n' $host | git credential fill; echo "that was for $host"; done; } > %s`, forge, given))
 				text := s.succeeds("", nil, "ok      rebase   onto origin/main\nok      checks   true\n"+
 					"ok      push     builder/weather "+branch+"\nok      pr       "+s.forgejo.URL+"/pulls/1\n")
 				s.lacks(text, title, "changed", "[y/N]", "signed", "warning")
 				s.proposed(1, s.fork, branch, title, body)
+				keys, _ := os.ReadFile(given)
+				gittest.Contains(s.t, string(keys), "push", "\npassword="+forgetest.Token+"builder\nthat was for "+forge+"\nthat was for example.org\n")
+				if strings.Count(string(keys), forgetest.Token) != 1 {
+					s.t.Errorf("the token is on a command line, or goes to another host:\n%s", keys)
+				}
 				if signed := s.repo.Git("cat-file", "commit", "HEAD"); strings.Contains(signed, "gpgsig") {
 					s.t.Errorf("the session signed:\n%s", signed)
 				}

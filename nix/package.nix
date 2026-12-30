@@ -36,5 +36,26 @@ buildGoModule {
     done
   '';
 
-  meta.mainProgram = "cortex";
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ git ];
+  installCheckPhase = ''
+    export HOME=$TMPDIR
+    mkdir -p ~/.config/cortex
+    echo "repo.format = 'sed -i s/unformatted/formatted/ a.txt'" > ~/.config/cortex/config.toml
+    git init --quiet hooked
+    cd hooked
+    git config user.name Test
+    git config user.email test@example.org
+    git config hook.cortex-pre-commit.event pre-commit
+    git config hook.cortex-pre-commit.command $out/libexec/cortex/pre-commit
+    echo unformatted > a.txt
+    git add a.txt
+    git commit --quiet --message "feat: a"
+    test "$(git show HEAD:a.txt)" = formatted
+  '';
+
+  meta = {
+    description = "Command line tool for Claude Code sessions and their pull requests";
+    mainProgram = "cortex";
+  };
 }

@@ -1,4 +1,4 @@
-// cortex: one command for a repo's sessions, checks and way to main.
+// Command line tool for Claude Code sessions and their pull requests.
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 
 var usage = `usage: cortex <command> [<options>]
 
-  check   runs the checks and scans unpushed commits for leaked keys
+  check   runs the repo's checks and searches the unpushed commits for keys
   pr      runs the checks on a branch, pushes it, and opens or updates its pull request
           <branch>    the branch; default: the current one
           <number>    a pull request by someone else; always asks

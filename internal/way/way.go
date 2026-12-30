@@ -3,7 +3,6 @@ package way
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -471,19 +470,4 @@ func (f *Follow) Run() error {
 		}
 	}
 	return err
-}
-
-// Parse reads options wherever they stand among the other arguments, and returns those.
-func Parse(options *flag.FlagSet, arguments []string) ([]string, error) {
-	var rest []string
-	for {
-		if err := options.Parse(arguments); err != nil {
-			return nil, err
-		}
-		if options.NArg() == 0 {
-			return rest, nil
-		}
-		rest = append(rest, options.Arg(0))
-		arguments = options.Args()[1:]
-	}
 }

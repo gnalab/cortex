@@ -257,7 +257,7 @@ func TestPrNumber(t *testing.T) {
 					"run.sh": "echo hi\u200b there\n", "logo.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "h\u00e4.txt": "one\n",
 					"say \"hi\"\n.txt": "two\n", "sub": gittest.Gitlink(weather.Git("rev-parse", "main")), "package.lock": "lock = 1\n",
 					"notes.md": "a note\n", "forecast.txt": gittest.Removed, "forecast-days.txt": forecast,
-					".github/workflows/ci.yml": "on: push\n", settings.FlakeFile: "{ outputs = _: { }; }\n",
+					".github/workflows/ci.yml": "on: push\n", ".forgejo/workflows/ci.yml": "on: push\n", settings.FlakeFile: "{ outputs = _: { }; }\n",
 					settings.FlakeLockFile:         "{}\n",
 					".claude/" + settings.FileName: "[container]\nextra_mounts = [\"~/.ssh\"]\n[repo]\ncheck = \"sh run.sh; true\"\n",
 					// a NUL makes git call a script binary, which the check could still run
@@ -279,7 +279,7 @@ func TestPrNumber(t *testing.T) {
 					" feat: nul\n    Author: Contributor <contributor@example.org>\n    first\\x00\n    Fixes #13 after nul\n  ",
 					" feat: a!\n    Author: Contributor <contributor@example.org>\n    Fixes #12\n  ",
 					" feat: run it\\u200b\n    Author: Contributor <contributor@example.org>\n    Fixes #9\\u200b\n    and more\n"+
-						"  13 files changed, 13 insertions\n\n",
+						"  14 files changed, 14 insertions\n\n",
 					"\nlogo.png  binary, 16 bytes, new, not executable\n  git show ", ":logo.png | cat -v\n",
 					"\ncheck.sh  binary, 18 bytes, new, executable\n  git show ", ":check.sh | cat -v\n",
 					"\nrun.sh  +1 -0, new, mode 100644\n@@ -0,0 +1 @@\n+echo hi\\u200b there\n", "\nh\u00e4.txt  +1 -0, new, mode 100644\n",
@@ -288,6 +288,7 @@ func TestPrNumber(t *testing.T) {
 					"\nnotes.md  +1 -0, new, mode 100644\n", "+a note\n", "\nforecast-days.txt  +0 -0, renamed from forecast.txt\n",
 					"\nwarning: pull request #5 is closed\nwarning: run.sh:1 has hidden characters, shown as escapes\n"+
 						"warning: check.sh becomes executable\n"+
+						"warning: .forgejo/workflows/ci.yml changes, which runs on your runner\n"+
 						"warning: .github/workflows/ci.yml changes, which runs on your runner\n"+
 						"warning: flake.lock changes, which the checks use\n"+
 						"warning: flake.nix changes, which the checks run\n"+

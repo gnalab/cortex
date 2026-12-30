@@ -100,11 +100,30 @@ ok      keys     no leaks found
 `,
 		},
 		{
+			name:  "a command, run in the repo's top folder",
+			check: `basename "$PWD"`,
+			want: `ok      checks   basename "$PWD"
+
+  weather
+
+ok      keys     no leaks found
+`,
+		},
+		{
 			name:      "an argument it doesn't know",
 			check:     "echo 'overdue: the review of forecast-view'",
 			arguments: []string{"--nonsense"},
 			want:      "error: check takes no arguments\nusage: cortex check\n",
 			code:      2,
+		},
+		{
+			name:      "the help",
+			arguments: []string{"--help"},
+			want: `usage: cortex check
+
+Runs the repo's checks and searches the unpushed commits for keys.
+Ends with 1 if a check fails or a key is found.
+`,
 		},
 		{
 			name:  "a key in a commit that isn't pushed, deleted since",
@@ -481,7 +500,12 @@ ok      keys     no leaks found
 				contains = append(contains, c.commits(t, repo)...)
 			}
 			t.Setenv(unevaluatedVariable, recorded(t, "flake-not-evaluated.txt"))
-			t.Chdir(repo.Top)
+			// cortex works from any folder of the repo
+			below := filepath.Join(repo.Top, "docs")
+			if err := os.Mkdir(below, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(below)
 			printed := filepath.Join(t.TempDir(), "printed")
 			t.Setenv(printedVariable, printed)
 			out, err := os.Create(printed)
