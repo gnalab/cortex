@@ -145,7 +145,7 @@ ok      keys     no leaks found
 				if err != nil {
 					t.Fatal(err)
 				}
-				gittest.StandIn(t, "gitleaks", scanner+" \"$@\"\ncode=$?\ngit push --quiet origin main\nexit $code")
+				gittest.StandIn(t, "gitleaks", scanner+" \"$@\"\ncode=$?\nenv -u GIT_DIR git push --quiet origin main\nexit $code")
 				return nil
 			},
 			contains: []string{"failed  keys     1 leak found\n", " aws.txt:1  aws-access-token\n"},
@@ -162,6 +162,306 @@ ok      keys     no leaks found
 			contains: []string{"failed  keys     scan failed\n", "unable to load gitleaks config"},
 			absent:   "ok      keys",
 			code:     1,
+		},
+		{
+			name:  "a key that is pushed, with nothing else to search",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
+				repo.Git("push", "--quiet", "origin", "main")
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
+		},
+		{
+			name:  "a gitleaks that ends without a report",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: clean", map[string]string{"clean.txt": "clean\n"})
+				gittest.StandIn(t, "gitleaks", "echo out of memory >&2; exit 2")
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  gitleaks exited with 2\n  out of memory\n"},
+			code:     1,
+		},
+		{
+			name:  "a gitleaks that fails with an empty report",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				gittest.StandIn(t, "gitleaks", "while test $# -gt 2; do shift; done; echo '[]' > \"$1\"; exit 2")
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  gitleaks exited with 2\n"},
+			code:     1,
+		},
+		{
+			name:  "a file of an unpushed commit that git can't read",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
+				object := repo.Git("rev-parse", "HEAD:aws.txt")
+				if err := os.Remove(filepath.Join(repo.Top, ".git", "objects", object[:2], object[2:])); err != nil {
+					t.Fatal(err)
+				}
+				return []string{"\n  [git] fatal: unable to read " + object + "\n"}
+			},
+			contains: []string{"failed  keys     scan failed\n"},
+			code:     1,
+		},
+		{
+			name:  "a git log that is killed before its end",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
+				repo.Commit("feat: clean", map[string]string{"clean.txt": "clean\n"})
+				program, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				gittest.StandIn(t, "git", "if test \"$3\" = log; then "+program+" \"$@\" | head -n 12; kill -9 $$; fi\nexec "+program+" \"$@\"")
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  git log: signal: killed\n"},
+			code:     1,
+		},
+		{
+			name:  "a key that settings and attributes hide from git log",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				attributes := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "git", "attributes")
+				for _, path := range []string{attributes, filepath.Join(repo.Top, ".git", "info", "attributes")} {
+					gittest.Write(t, path, "* -diff\n")
+				}
+				for name, value := range map[string]string{"core.bigFileThreshold": "1", "color.diff": "always",
+					"format.pretty": "%B"} {
+					repo.Git("config", "--global", name, value)
+				}
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey, ".gitattributes": "* -diff\n"})
+				leaked := repo.Git("rev-parse", "HEAD")
+				return []string{"\n  " + leaked[:7] + " aws.txt:1  aws-access-token\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key that only a merge brings, in a conflict",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				// gitleaks takes a line with the word commit before a diff for a commit's
+				const file = "src/commits.go"
+				repo.OnBranch("main")
+				repo.Commit("feat: five", map[string]string{file: "five\n"})
+				repo.Git("switch", "--quiet", "main")
+				repo.Commit("feat: six", map[string]string{file: "six\n"})
+				repo.Git("merge", "--quiet", "--no-commit", "--strategy-option=ours", gittest.Branch)
+				repo.Commit("merge", map[string]string{file: gittest.LeakedKey})
+				leaked := repo.Git("rev-parse", "HEAD")
+				return []string{"\n  " + leaked[:7] + " " + file + ":1  aws-access-token\n", "\nhint:  git rebase -i " + leaked + "~1\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key that only a merge of three brings, beside one it takes over from a pushed branch, each named once",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.OnBranch("main")
+				repo.Commit("feat: a view", map[string]string{"pushed.txt": gittest.LeakedKey})
+				repo.Git("push", "--quiet", "origin", gittest.Branch)
+				repo.Commit("feat: a key", map[string]string{"aws.txt": gittest.LeakedKey})
+				tree := repo.Git("rev-parse", "HEAD^{tree}")
+				other := repo.CommitOn("main", "feat: other", map[string]string{"other.txt": "other\n"})
+				leaked := repo.Git("commit-tree", tree, "-p", "main", "-p", "origin/"+gittest.Branch, "-p", other, "-m", "merge")
+				repo.Git("switch", "--quiet", "main")
+				repo.Git("reset", "--quiet", "--hard", leaked)
+				return []string{"\n  " + leaked[:7] + " aws.txt:1  aws-access-token\n", "\n  " + leaked[:7] + " pushed.txt:1  aws-access-token\n"}
+			},
+			contains: []string{"failed  keys     2 leaks found\n"},
+			code:     1,
+		},
+		{
+			name:  "a pushed key that a merge takes over without a change of its own",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.OnBranch("main")
+				repo.Commit("feat: a view", map[string]string{"pushed.txt": gittest.LeakedKey})
+				repo.Git("push", "--quiet", "origin", gittest.Branch)
+				repo.Git("switch", "--quiet", "main")
+				repo.Commit("feat: other", map[string]string{"other.txt": "other\n"})
+				repo.Git("merge", "--quiet", "--no-edit", gittest.Branch)
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
+		},
+		{
+			name:  "a key that a parent has in a file git takes for binary, and the merge in one of text",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.OnBranch("main")
+				repo.Commit("feat: other", map[string]string{"other.txt": "other\n"})
+				repo.Git("switch", "--quiet", "main")
+				repo.Commit("feat: binary", map[string]string{"aws.txt": gittest.LeakedKey + "\x00\n"})
+				repo.Git("merge", "--quiet", "--no-commit", gittest.Branch)
+				repo.Commit("merge", map[string]string{"aws.txt": gittest.LeakedKey})
+				return []string{"\n  " + repo.Git("rev-parse", "HEAD")[:7] + " aws.txt:1  aws-access-token\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key below a line that a parent ends with",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.OnBranch("main")
+				repo.Commit("feat: a name", map[string]string{"api.txt": "api_key =\n"})
+				repo.Git("switch", "--quiet", "main")
+				repo.Commit("feat: other", map[string]string{"other.txt": "other\n"})
+				repo.Git("merge", "--quiet", "--no-commit", gittest.Branch)
+				repo.Commit("merge", map[string]string{"api.txt": "api_key =\n\"q7Zk2Vx9Lm4T" + "b8Rw3Nc6Yp1Hs5Jd\""})
+				return []string{"\n  " + repo.Git("rev-parse", "HEAD")[:7] + " api.txt:1  generic-api-key\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a git that fails while the merges are picked",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: clean", map[string]string{"clean.txt": "clean\n"})
+				program, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				gittest.StandIn(t, "git", `for word; do
+						if test "$word" = --remerge-diff; then echo 'fatal: no merges' >&2; exit 128; fi
+					done
+					exec `+program+` "$@"`)
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  fatal: no merges\n"},
+			code:     1,
+		},
+		{
+			name:  "a gitleaks that ends without a report on the merges",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				notOnMerges(t, repo, "clean\n")
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  gitleaks exited with 0\n"},
+			code:     1,
+		},
+		{
+			name:  "a key beside merges that gitleaks can't read",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				notOnMerges(t, repo, gittest.LeakedKey)
+				return []string{"\n  " + repo.Git("rev-parse", "HEAD~1")[:7] + " aws.txt:1  aws-access-token\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key that a merge brings to a file that was binary in a parent",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.OnBranch("main")
+				repo.Commit("feat: binary", map[string]string{"aws.txt": "a\x00b\n"})
+				repo.Git("switch", "--quiet", "main")
+				repo.Commit("feat: text", map[string]string{"aws.txt": "text\n"})
+				repo.Git("merge", "--quiet", "--no-commit", "--strategy-option=ours", gittest.Branch)
+				repo.Commit("merge", map[string]string{"aws.txt": gittest.LeakedKey})
+				return []string{"\n  " + repo.Git("rev-parse", "HEAD")[:7] + " aws.txt:1  aws-access-token\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a key in a commit that git replace makes the parent of a pushed one",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				pushed := repo.CommitOn("main", "feat: recent", map[string]string{"recent.txt": "recent\n"})
+				repo.Git("push", "--quiet", "origin", pushed+":refs/heads/recent")
+				repo.Commit("feat: add", map[string]string{"aws.txt": gittest.LeakedKey})
+				leaked := repo.Git("rev-parse", "HEAD")
+				repo.Git("replace", "--graft", pushed, leaked)
+				return []string{"\n  " + leaked[:7] + " aws.txt:1  aws-access-token\n", "\nhint:  git rebase -i " + leaked + "~1\n"}
+			},
+			contains: []string{"failed  keys     1 leak found\n"},
+			code:     1,
+		},
+		{
+			name:  "a file called HEAD, and more merges of three and pushed branches than a command line can name",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: a file", map[string]string{"HEAD": "a file\n"})
+				gittest.Run(t, repo.Top, "sh", "-c", `for i in $(seq 3300); do
+					printf 'commit refs/remotes/origin/b%s\ncommitter %s %s +0000\ndata 0\nfrom refs/heads/main^0\n\n' $i "$0" $((1700000000 + i))
+				done | git fast-import --quiet
+				from='from refs/heads/main^0'
+				for i in $(seq 3299); do
+					printf 'commit refs/heads/merged\ncommitter %s 1700000000 +0000\ndata 0\n%s\n' "$0" "$from"
+					printf 'merge refs/remotes/origin/b%s^0\n' $i $((i + 1))
+					from=
+				done | git fast-import --quiet`, gittest.Contributor)
+				repo.Git("reset", "--quiet", "--hard", "merged")
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
+		},
+		{
+			name:  "a warning of git's that ends nothing, in the language of the user",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: clean", map[string]string{"clean.txt": "clean\n"})
+				program, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("LC_ALL", "de_DE.UTF-8")
+				gittest.StandIn(t, "git", `if test "$3" = log && test "$LC_ALL" = C; then
+						echo 'warning: exhaustive rename detection was skipped due to too many files.' >&2
+					elif test "$3" = log; then
+						echo 'Warnung: genaue Erkennung für Umbenennungen wurde aufgrund zu vieler Dateien' >&2
+					fi
+					exec `+program+` "$@"`)
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
+		},
+		{
+			name:  "a partial clone, which fetches what the search needs",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				partial(t, repo)
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
+		},
+		{
+			name:  "a partial clone whose remote is gone",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				partial(t, repo)
+				repo.Git("remote", "set-url", "origin", "/gone")
+				return nil
+			},
+			contains: []string{"failed  keys     scan failed\n\n  fatal: '/gone' does not appear to be a git repository\n"},
+			code:     1,
+		},
+		{
+			name:  "a shallow clone, whose first commit has a parent that isn't there",
+			check: "true",
+			commits: func(t *testing.T, repo *gittest.Repo) []string {
+				repo.Commit("feat: a view", map[string]string{"view.txt": "view\n"})
+				repo.Git("push", "--quiet", "origin", "main")
+				repo.Git("fetch", "--quiet", "--depth=1", "origin", "main")
+				repo.Git("remote", "remove", "origin")
+				repo.Git("reflog", "expire", "--expire=now", "--all")
+				repo.Git("gc", "--quiet", "--prune=now")
+				return nil
+			},
+			contains: []string{"ok      keys     no leaks found\n"},
 		},
 	}
 	for _, c := range cases {
@@ -215,6 +515,61 @@ ok      keys     no leaks found
 				t.Errorf("%q in\n%s", c.absent, got)
 			}
 		})
+	}
+}
+
+// notOnMerges gives the repo a commit with content and a merge with a change of its own, and a gitleaks that does nothing
+// for the merge.
+func notOnMerges(t *testing.T, repo *gittest.Repo, content string) {
+	t.Helper()
+	other := repo.CommitOn("main", "feat: other", map[string]string{"other.txt": "other\n"})
+	repo.Commit("feat: a file", map[string]string{"aws.txt": content})
+	repo.Git("merge", "--quiet", "--no-commit", other)
+	repo.Commit("merge", map[string]string{"other.txt": "another\n"})
+	program, err := exec.LookPath("gitleaks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gittest.StandIn(t, "gitleaks", `case "$*" in *--no-merges*) exec `+program+` "$@" ;; esac`)
+}
+
+// partial gives the repo a merge that changes a file, a merge of three that takes over another, and on top two commits
+// that change the first again; what they merge is pushed. It takes away what the files held on the way, as in a clone
+// with --filter=blob:none that never had it checked out. No commit has a key, since its row would hide that another
+// wasn't read.
+func partial(t *testing.T, repo *gittest.Repo) {
+	t.Helper()
+	const file, other = "README.md", "other.txt"
+	var objects []string
+	replaced := func(file string) { objects = append(objects, repo.Git("rev-parse", "HEAD:"+file)) }
+	replaced(file)
+	repo.Commit("feat: other", map[string]string{other: "other\n"})
+	replaced(other)
+	repo.OnBranch("main")
+	repo.Commit("feat: five", map[string]string{file: "five\n"})
+	replaced(file)
+	repo.Git("switch", "--quiet", "main")
+	repo.Commit("feat: six", map[string]string{file: "six\n"})
+	repo.Git("push", "--quiet", "origin", gittest.Branch, "main:refs/heads/six")
+	replaced(file)
+	repo.Git("merge", "--quiet", "--no-commit", "--strategy-option=ours", gittest.Branch)
+	repo.Commit("merge", map[string]string{file: "five and six\n"})
+	replaced(file)
+	changed := repo.CommitOn("main~1", "feat: another", map[string]string{other: "another\n"})
+	added := repo.CommitOn("main~1", "feat: a third", map[string]string{"third.txt": "third\n"})
+	repo.Git("push", "--quiet", "origin", changed+":refs/heads/changed", added+":refs/heads/added")
+	repo.Git("merge", "--quiet", "--no-edit", changed, added)
+	repo.Commit("feat: seven", map[string]string{file: "seven\n"})
+	replaced(file)
+	// the remote has the files, but the merges don't count as pushed
+	repo.Git("push", "--quiet", "origin", "main:refs/heads/kept")
+	repo.Git("update-ref", "-d", "refs/remotes/origin/kept")
+	repo.Commit("feat: eight", map[string]string{file: "eight\n", "HEAD": "a file\n"})
+	repo.Git("config", "remote.origin.promisor", "true")
+	for _, object := range objects {
+		if err := os.Remove(filepath.Join(repo.Top, ".git", "objects", object[:2], object[2:])); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

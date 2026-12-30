@@ -1,9 +1,12 @@
-// Git apart from the owner's settings, for what someone else wrote: a git dir of its own that reaches the repo's
-// objects, where no config and no attributes of the user, the system or the repo count, so nothing hides a part of
-// it or runs a program on it. https://git-scm.com/docs/gitrepository-layout#Documentation/gitrepository-layout.txt-objectsinfoalternates
+// Git apart from the owner's settings, for what someone else wrote and for the search for keys: a git dir of its own
+// that reaches the repo's objects, where no config and no attributes of the user, the system or the repo count, so
+// nothing hides a part of it or runs a program on it.
+// https://git-scm.com/docs/gitrepository-layout#Documentation/gitrepository-layout.txt-objectsinfoalternates
 package git
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -50,6 +53,21 @@ func (r *Repo) Apart() (*Apart, error) {
 			return os.WriteFile(filepath.Join(folder, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644)
 		},
 		func() error {
+			// the parents that a shallow clone lacks
+			path, err := r.Path("shallow")
+			if err != nil {
+				return err
+			}
+			shallow, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(folder, "shallow"), shallow, 0o644)
+		},
+		func() error {
 			// the attributes of a tree, the index or a work tree count for nothing
 			empty, err := a.emptyTree()
 			a.Repo = a.With("GIT_ATTR_SOURCE", empty)
@@ -66,6 +84,30 @@ func (r *Repo) Apart() (*Apart, error) {
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
+			a.Close()
+			return nil, err
+		}
+	}
+	return a, nil
+}
+
+// ApartWithRefs is Apart with the repo's HEAD and remote-tracking branches, for a range of commits as they are: in the
+// repo itself, refs/replace and info/grafts can change what belongs to it.
+func (r *Repo) ApartWithRefs() (*Apart, error) {
+	head, err := r.Git("rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	remotes, err := r.Git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes")
+	if err != nil {
+		return nil, err
+	}
+	a, err := r.Apart()
+	if err != nil {
+		return nil, err
+	}
+	for name, content := range map[string]string{"HEAD": head, "packed-refs": remotes} {
+		if err := os.WriteFile(filepath.Join(a.Top, name), []byte(strings.TrimPrefix(content+"\n", "\n")), 0o644); err != nil {
 			a.Close()
 			return nil, err
 		}

@@ -210,6 +210,12 @@ func (r *Repo) Branch() (string, error) {
 	return Short(head), err
 }
 
+// Partial tells whether the repo is a partial clone, which fetches a missing object when git needs it.
+func (r *Repo) Partial() bool {
+	_, err := r.Git("config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.promisor)$`)
+	return err == nil
+}
+
 // Stat is git's summary of the change from..to with the options of git diff, such as 3 files changed, 40
 // insertions, 2 deletions; empty if nothing changed.
 func (r *Repo) Stat(from, to string, options ...string) (string, error) {
